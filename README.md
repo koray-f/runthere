@@ -35,7 +35,7 @@ Read the script before you run it. If you prefer to do the steps by hand, see [M
 - On Server 2022, `setup-remote.ps1` did a first installation from scratch.
 - Server 2025 already comes with the SSH server. Setup passed from that state. Removing the server and installing it again did not finish within the 7-minute limit.
 - A standard account was tried on a separate Windows 10 computer. This used an earlier version and a small program in front of `ssh`. A scan looked for the password in files. It could not read 6 locked files.
-- Between two Windows 10 computers, a person ran `--setup` with an administrator account and typed the password. It finished. After that, login worked without a password.
+- With this version, between two Windows 10 computers, a person ran `--setup` with an administrator account and typed the password. It finished. After that, login worked without a password.
 
 **Not tried:**
 

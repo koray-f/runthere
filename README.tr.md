@@ -35,7 +35,7 @@ Betiği çalıştırmadan önce okuyun. Adımları elle yapmak isterseniz [Elle 
 - Server 2022'de `setup-remote.ps1` sıfırdan ilk kurulumu tamamladı.
 - Server 2025'te SSH sunucusu hazır gelir. Bu haldeyken kurulum geçti. Sunucuyu kaldırıp yeniden kurmak 7 dakikalık süreye sığmadı.
 - Standart hesap ayrı bir Windows 10 bilgisayarda denendi. Daha eski bir sürüm ve `ssh`'in önüne konan küçük bir program kullanıldı. Bir tarama parolayı dosyalarda aradı. 6 kilitli dosyayı okuyamadı.
-- İki Windows 10 bilgisayar arasında bir insan yönetici hesabıyla `--setup` çalıştırdı ve parolayı kendisi yazdı. Kurulum tamamlandı. Sonrasında parolasız giriş çalıştı.
+- Bu sürümle, iki Windows 10 bilgisayar arasında bir insan yönetici hesabıyla `--setup` çalıştırdı ve parolayı kendisi yazdı. Kurulum tamamlandı. Sonrasında parolasız giriş çalıştı.
 
 **Denenmedi:**
 
