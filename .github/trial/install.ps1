@@ -1,24 +1,57 @@
-# Trial, part A: setup-remote.ps1 on a machine without an SSH server. ASCII only (Windows PowerShell 5.1).
+# Trial, part A: setup-remote.ps1 on the machine as the image ships it. ASCII only (Windows PowerShell 5.1).
+# Without an SSH server in the image this is a first installation from nothing. A server that the image ships with stays:
+# removing it worked in an earlier run, but Windows did not finish installing it again within seven minutes.
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { Write-Host 'This trial changes system settings. It runs only on a GitHub-hosted machine.'; exit 97 }
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $KeyFile = Join-Path $Work 'trial_ed25519'
 $script:run = $null
+$script:planOutput = ''
 
-# Takes the machine back to "no SSH server". Returns why that was not possible, or nothing.
-function Remove-SshServer {
-  $package = Get-ServerPackage
-  if ("$($package.State)" -eq 'Installed') {
-    Stop-Service sshd -Force -ErrorAction SilentlyContinue
-    $removal = Invoke-Program $PowerShellExe @('-NoProfile', '-Command', "`$ProgressPreference = 'SilentlyContinue'; Remove-WindowsCapability -Online -Name $($package.Name) | Format-List RestartNeeded") 240
-    if ($removal.Code -ne 0) { return 'the SSH server that the image ships with could not be removed' }
+# A field of a firewall object; tells an empty field from one that this Windows does not have.
+function Get-Field($Object, [string]$Name) {
+  if (-not $Object -or -not $Object.PSObject.Properties[$Name]) { return 'no such property' }
+  $value = "$($Object.$Name)"
+  if ($value) { $value } else { '(empty)' }
+}
+
+# "Any", 22 or a range such as 20-30.
+function Test-Port22($Ports) {
+  foreach ($port in $Ports) { if ("$port" -in 'Any', '22' -or ("$port" -match '^(\d+)-(\d+)$' -and [int]$Matches[1] -le 22 -and [int]$Matches[2] -ge 22)) { return $true } }
+  $false
+}
+
+# Enabled inbound allow rules that may cover port 22 (TCP or any protocol, port 22 or any port), without the rule of the setup itself.
+# IsPackaged: one of the fields that only the rules of packaged apps carry is set.
+function Get-PortRule {
+  $source = @{ PolicyStore = 'ActiveStore'; ErrorAction = 'Stop' }
+  $covers = @{}
+  foreach ($filter in Get-NetFirewallPortFilter @source) {
+    if ("$($filter.Protocol)" -in 'TCP', 'Any' -and (Test-Port22 $filter.LocalPort)) { $covers[$filter.InstanceID] = $true }
   }
-  Remove-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue
-  if (Test-Path $ShellKey) { Remove-ItemProperty $ShellKey -Name DefaultShell -ErrorAction SilentlyContinue }
-  if (Test-Path $SshData) { Remove-Item $SshData -Recurse -Force }
-  $state = "$((Get-ServerPackage).State)"
-  if ($state -ne 'NotPresent') { return "package state after the removal: $state (a restart is not possible here)" }
-  if (Get-Service sshd -ErrorAction SilentlyContinue) { return 'the sshd service is still there after the removal' }
+  $programs = @{}
+  foreach ($filter in Get-NetFirewallApplicationFilter @source) { $programs[$filter.InstanceID] = $filter }
+  foreach ($rule in Get-NetFirewallRule @source -Direction Inbound -Enabled True -Action Allow) {
+    if ($rule.Name -eq $RuleName -or -not $covers[$rule.InstanceID]) { continue }
+    $program = $programs[$rule.InstanceID]
+    $fact = [ordered]@{ Name = "$($rule.Name)"; DisplayName = "$($rule.DisplayName)"; Owner = Get-Field $rule 'Owner'; PackageFamilyName = Get-Field $rule 'PackageFamilyName'
+      Package = Get-Field $program 'Package'; Program = Get-Field $program 'Program' }
+    $marks = @($fact.Owner, $fact.PackageFamilyName, $fact.Package | Where-Object { $_ -notin 'no such property', '(empty)' })
+    $fact.IsPackaged = [bool]$marks.Count -or $fact.DisplayName.StartsWith('@{')
+    [pscustomobject]$fact
+  }
+}
+
+# The note about other rules: the names it shows and how many rules it counts ("and N more rules" included). Nothing if there is no such note.
+function Get-RuleNote([string]$Output) {
+  $line = $Output -split "`r?`n" | Where-Object { $_ -match '\[note\].* port 22: ' } | Select-Object -First 1
+  if (-not $line) { return }
+  if ($line -match 'other rules that open port 22: ') { throw "the script could not read the rules: $($line.Trim())" }
+  $list = $line -replace '^.*? port 22: ' -replace '\. Not changed.*$'
+  $more = 0
+  if ($list -match '[\s,|]+and (\d+) more\b.*$') { $more = [int]$Matches[1]; $list = $list.Substring(0, $list.Length - $Matches[0].Length) }
+  $names = @($list -split ' \| ' | ForEach-Object { $_.Trim() })
+  @{ Names = $names; Count = $names.Count + $more }
 }
 
 # Which shell answers a real login: PowerShell leaves %COMSPEC% as it is, cmd replaces it.
@@ -40,18 +73,40 @@ function Wait-NoConnection {
 
 try {
   Write-StartingState
-  $isShipped = [bool](Get-Service sshd -ErrorAction SilentlyContinue)
-  Enable-WindowsUpdate
-  $notFresh = try { Remove-SshServer } catch { "preparation failed: $($_.Exception.Message)" }
+  $shipped = Get-Service sshd -ErrorAction SilentlyContinue
+  $notFresh = if ($shipped) { "the image ships with an SSH server ($($shipped.Status), startup $($shipped.StartType)); the other checks start from there" }
+  Write-Fact 'starting point' $(if ($notFresh) { $notFresh } else { 'no SSH server' })
+  if (-not $shipped) { Enable-WindowsUpdate }
 
-  Invoke-Check 'the machine starts without an SSH server' $notFresh { if ($isShipped) { 'the image ships with one; the trial removed it first' } else { 'the image ships without one' } }
+  $ruleFault = ''
+  $portRules = @()
+  try { $portRules = @(Get-PortRule) } catch { $ruleFault = "the firewall rules could not be read: $($_.Exception.Message)" }
+  $packaged = @($portRules | Where-Object IsPackaged)
+  Write-Fact 'other rules that may cover port 22' $(if ($ruleFault) { $ruleFault } else { "$($portRules.Count), of packaged apps: $($packaged.Count)" })
+  # Rules for any program first: only those can be named in the note.
+  foreach ($rule in $portRules | Sort-Object { $_.Program -ne 'Any' } | Select-Object -First 4) {
+    Write-Fact 'rule' "Name=$($rule.Name) ; DisplayName=$($rule.DisplayName) ; Owner=$($rule.Owner) ; PackageFamilyName=$($rule.PackageFamilyName) ; Package=$($rule.Package) ; Program=$($rule.Program)"
+  }
 
   Invoke-Check '-WhatIf changes nothing' '' {
     $before = @(Get-Footprint)
     $run = Invoke-SetupRemote @('-WhatIf')
+    $script:planOutput = $run.Text
     Assert-That ($run.Code -eq 0 -and $run.Text.Contains($Text.DryRun)) "exit $($run.Code)"
     Assert-Unchanged $before
     "exit 0, $($before.Count) items compared, $(@(Get-PlanLine $run.Text).Count) plan lines"
+  }
+
+  $noNote = if ($ruleFault) { $ruleFault } elseif (-not $packaged.Count) { 'no rule of a packaged app was recognised here' } elseif (-not $planOutput) { 'there is no plan' }
+  Invoke-Check 'the note about other rules for port 22 leaves out packaged apps' $noNote {
+    $note = Get-RuleNote $planOutput
+    if (-not $note) { return "no note; $($packaged.Count) rules of packaged apps exist" }
+    $others = @($portRules | Where-Object { -not $_.IsPackaged })
+    $wrong = @($note.Names | Where-Object { $_ -in $packaged.DisplayName -and $_ -notin $others.DisplayName })
+    Assert-That (-not $wrong.Count) "named: $($wrong -join ' | ')"
+    # The names behind "and N more rules" are not shown, but their number is.
+    Assert-That ($note.Count -le $others.Count) "the note counts $($note.Count) rules, only $($others.Count) do not belong to a packaged app"
+    "$($note.Count) rules in the note, none of a packaged app"
   }
 
   Invoke-Check 'without -Yes and without a terminal it stops and changes nothing' '' {
@@ -62,7 +117,9 @@ try {
     'exit 2'
   }
 
-  Invoke-Check $(if ($notFresh) { 'first run on the existing SSH server' } else { 'first run installs the SSH server from nothing' }) '' {
+  Invoke-Check 'the first run starts from nothing (no SSH server in the image)' $notFresh { 'no SSH server before the first run' }
+
+  Invoke-Check $(if ($notFresh) { 'first run prepares the SSH server that the image ships with' } else { 'first run installs the SSH server' }) '' {
     $script:run = Invoke-SetupRemote @('-Yes') $InstallLimit
     Assert-That ($run.Code -eq 0 -and $run.Text.Contains($Text.Complete)) "exit $($run.Code)$(if ($run.TimedOut) { ', time limit' })"
     "exit 0 in $([int]$run.Seconds) s"
