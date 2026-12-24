@@ -19,7 +19,8 @@ node ../runthere/runthere.cjs npx tsc --noEmit
 - Yönetici hesabıyla `--setup`, anahtar dosyasının izinleri, takma adla giriş, `--doctor` ve çıkış koduyla birlikte gerçek bir iş Server 2022 ve 2025'te geçti. Parolayı bir sözde terminale insan değil, bir program yazdı.
 - `setup-remote.ps1` ile sıfırdan ilk kurulum Server 2022'de geçti. Server 2025 SSH sunucusuyla gelir: o hâlden kurulum geçti, sunucuyu kaldırıp yeniden kurmak 7 dakikalık sürede bitmedi.
 - Standart hesap, ayrı bir Windows 10 bilgisayarda, önceki bir sürümle ve `ssh`'in önüne konan küçük bir programla denendi. O denemede parolayı dosyalarda arayan tarama 6 kilitli dosyayı okuyamadı.
-- **Denenmedi:** Windows 10 ya da 11'de sıfırdan ilk kurulum (betik orada yalnız `-WhatIf` ile ve değişiklik gerektirmeyen bir bilgisayarda çalıştı), parolanın bir insan tarafından yazılması ve iki ayrı makine arasında güvenlik duvarı kuralı.
+- İki Windows 10 bilgisayar arasında bir insan yönetici hesabıyla `--setup` çalıştırdı ve parolayı kendisi yazdı. Komut sorunsuz bitti, parolasız giriş çalıştı.
+- **Denenmedi:** Windows 10 ya da 11'de sıfırdan ilk kurulum (betik orada yalnız `-WhatIf` ile ve değişiklik gerektirmeyen bir bilgisayarda çalıştı) ve iki ayrı makine arasında güvenlik duvarı kuralı.
 - **Bu denemelerden sonra eklendi, yalnız otomatik testlerle denetlendi:**
   - Ortak yönetici anahtar dosyasındaki bir anahtar o bilgisayardaki bütün yönetici hesaplarına giriş sağlar. `setup-remote.ps1` ve `--setup` bunu onaydan önce söyler.
   - Bu dosya boş değilse ve yönetici olmayan bir hesap ona yazabiliyorsa ya da sahibiyse ikisi de durur, dosyaya dokunmaz. `setup-remote.ps1` bunu `-PublicKeyFile` verdiğinizde denetler.
@@ -60,7 +61,7 @@ SSH'nin parola kabul edip etmediğini değiştirmez. Git ve Node.js kurmaz, eksi
 node ../runthere/runthere.cjs --setup <account>@<address>
 ```
 
-Önce planı gösterir ve sorar. SSH anahtarı yoksa üretir, açık anahtarı uzak bilgisayara koyar ve takma adı `~/.ssh/config` dosyasına ekler. Hesap yöneticiyse anahtar o bilgisayardaki bütün yönetici hesaplarına giriş sağlar. Parolayı yalnız `ssh` sorar, araç onu okumaz ve saklamaz. İlk bağlantıda `ssh` bir parmak izi gösterir. Yalnız betiğin yazdığıyla aynıysa devam edin. `--dry-run` hiçbir şeyi değiştirmeden planı gösterir, `--yes` planı sormadan onaylar.
+Önce planı gösterir ve sorar. SSH anahtarı yoksa üretir, açık anahtarı uzak bilgisayara koyar ve takma adı `~/.ssh/config` dosyasına ekler. Hesap yöneticiyse anahtar o bilgisayardaki bütün yönetici hesaplarına giriş sağlar. Parolayı yalnız `ssh` sorar, araç onu okumaz ve saklamaz. Parolayı yazarken ekranda hiçbir şey görünmez. İlk bağlantıda `ssh` bir parmak izi gösterir. Yalnız betiğin yazdığıyla aynıysa devam edin. `--dry-run` hiçbir şeyi değiştirmeden planı gösterir, `--yes` planı sormadan onaylar.
 
 **4. Kurulumu denetleyin.** `--setup` sonunda bu denetimi kendisi çalıştırır. İstediğiniz zaman deponuzun içinde yeniden çalıştırabilirsiniz:
 

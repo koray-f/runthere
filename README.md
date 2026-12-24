@@ -19,7 +19,8 @@ node ../runthere/runthere.cjs npx tsc --noEmit
 - With an administrator account, `--setup`, the permissions of the key file, login by alias, `--doctor` and a real run with its exit code passed on Server 2022 and 2025. A program typed the password into a pseudo-terminal, not a person.
 - A first installation with `setup-remote.ps1` from scratch passed on Server 2022. Server 2025 ships with the SSH server: setup from that state passed, but removing and reinstalling the server did not finish within the 7-minute limit.
 - A standard account was tried on a separate Windows 10 computer, with an earlier version and a small program in front of `ssh`. In that trial the search for the password in files could not read 6 locked files.
-- **Not tried:** a first installation on Windows 10 or 11 (there the script has run only with `-WhatIf` and on a computer that needed no change), a password typed by a person, and the firewall rule between two separate machines.
+- Between two Windows 10 computers, a person ran `--setup` with an administrator account and typed the password. It finished and login without a password worked.
+- **Not tried:** a first installation on Windows 10 or 11 (there the script has run only with `-WhatIf` and on a computer that needed no change) and the firewall rule between two separate machines.
 - **Added after these trials and checked only by automated tests:**
   - A key in the shared administrator key file gives access to every administrator account on that machine. `setup-remote.ps1` and `--setup` say so before you approve.
   - If that file is not empty and an account that is not an administrator can write it or owns it, both stop and leave the file untouched. `setup-remote.ps1` checks this when you pass `-PublicKeyFile`.
@@ -60,7 +61,7 @@ It does not change whether SSH accepts passwords. It does not install Git or Nod
 node ../runthere/runthere.cjs --setup <account>@<address>
 ```
 
-It shows a plan and asks first. It creates an SSH key if there is none, puts the public key on the remote machine and adds the alias to `~/.ssh/config`. If the account is an administrator, the key gives access to every administrator account on that machine. Only `ssh` asks for the password; the tool does not read or store it. At the first connection `ssh` shows a fingerprint: continue only if it matches the one the script printed. `--dry-run` shows the plan without changing anything, and `--yes` approves the plan without asking.
+It shows a plan and asks first. It creates an SSH key if there is none, puts the public key on the remote machine and adds the alias to `~/.ssh/config`. If the account is an administrator, the key gives access to every administrator account on that machine. Only `ssh` asks for the password; the tool does not read or store it. Nothing appears on the screen while you type it. At the first connection `ssh` shows a fingerprint: continue only if it matches the one the script printed. `--dry-run` shows the plan without changing anything, and `--yes` approves the plan without asking.
 
 **4. Check the setup.** `--setup` runs this check at the end. You can run it again at any time, inside your repository:
 
