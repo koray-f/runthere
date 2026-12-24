@@ -10,6 +10,72 @@
 node ../runthere/runthere.cjs npx tsc --noEmit
 ```
 
+## Quick start
+
+`setup-remote.ps1` prepares the remote machine and `--setup` connects your computer to it.
+
+**What has been tried.** These trials used an earlier version of this release. They ran on GitHub's temporary Windows Server machines, with both sides on the same machine, unless said otherwise. Read the script before you run it. The steps by hand are in [Manual setup](#manual-setup).
+
+- With an administrator account, `--setup`, the permissions of the key file, login by alias, `--doctor` and a real run with its exit code passed on Server 2022 and 2025. A program typed the password into a pseudo-terminal, not a person.
+- A first installation with `setup-remote.ps1` from scratch passed on Server 2022. Server 2025 ships with the SSH server: setup from that state passed, but removing and reinstalling the server did not finish within the 7-minute limit.
+- A standard account was tried on a separate Windows 10 computer, with an earlier version and a small program in front of `ssh`. In that trial the search for the password in files could not read 6 locked files.
+- **Not tried:** a first installation on Windows 10 or 11 (there the script has run only with `-WhatIf` and on a computer that needed no change), a password typed by a person, and the firewall rule between two separate machines.
+- **Added after these trials and checked only by automated tests:**
+  - A key in the shared administrator key file gives access to every administrator account on that machine. `setup-remote.ps1` and `--setup` say so before you approve.
+  - If that file is not empty and an account that is not an administrator can write it or owns it, both stop and leave the file untouched. `setup-remote.ps1` checks this when you pass `-PublicKeyFile`.
+  - `setup-remote.ps1` stops at a firewall rule that blocks the connection, and at a disabled rule that allows addresses outside the local network.
+
+**1. On the remote machine, download the script and read it.**
+
+```powershell
+Invoke-WebRequest -UseBasicParsing -Uri https://raw.githubusercontent.com/koray-f/runthere/main/setup-remote.ps1 -OutFile setup-remote.ps1
+notepad .\setup-remote.ps1
+```
+
+**2. On the remote machine, look at the plan, then apply it.** `-WhatIf` only reads and shows the plan.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1 -WhatIf
+```
+
+Then open PowerShell as administrator, go to the same folder and run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1
+```
+
+The script shows the plan again and asks before it changes anything. `-Yes` skips the question. It changes only what is missing:
+
+- installs the OpenSSH server that comes as an optional Windows feature
+- allows SSH (port 22) from the local subnet. A rule that is already narrower is not given more addresses. If the active network is marked "Public" and the script creates or narrows the rule, the rule covers that profile too, and the script says so.
+- makes Windows PowerShell the login shell. **This affects every SSH login on that machine.**
+- starts the SSH service and sets it to start automatically
+- adds your public key, if you pass one with `-PublicKeyFile`
+
+It does not change whether SSH accepts passwords. It does not install Git or Node.js; it tells you if one is missing. At the end it prints the command for the sending computer, the fingerprint of the remote machine and, if it changed something, the commands that undo the changes. Exit code 0 means done, 1 an error, 2 not approved.
+
+**3. On the sending computer, run the command that the script printed.** Run it in a PowerShell or `cmd` window, because `ssh` may ask questions.
+
+```sh
+node ../runthere/runthere.cjs --setup <account>@<address>
+```
+
+It shows a plan and asks first. It creates an SSH key if there is none, puts the public key on the remote machine and adds the alias to `~/.ssh/config`. If the account is an administrator, the key gives access to every administrator account on that machine. Only `ssh` asks for the password; the tool does not read or store it. At the first connection `ssh` shows a fingerprint: continue only if it matches the one the script printed. `--dry-run` shows the plan without changing anything, and `--yes` approves the plan without asking.
+
+**4. Check the setup.** `--setup` runs this check at the end. You can run it again at any time, inside your repository:
+
+```sh
+node ../runthere/runthere.cjs --doctor
+```
+
+**Account without a password.** Windows does not allow SSH login with a password for such an account. Create the key on the sending computer first, with the `ssh-keygen` command in [step 2 of the manual setup](#2-ssh-key) and the file name `runthere_ed25519`. Copy only the `.pub` file to the remote machine and pass it to the script:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1 -PublicKeyFile .\runthere_ed25519.pub
+```
+
+Then run `--setup` as above.
+
 ## When it helps
 
 - You have a second Windows computer on the same network and want heavy checks to run there.
@@ -40,24 +106,42 @@ node ../runthere/runthere.cjs npx tsc --noEmit
 
 See [Tested and untested environments](#tested-and-untested-environments) before you start.
 
-## Setup
+## Manual setup
 
 **The commands in steps 1 and 2 have not been run in this form on any computer.** Step 1 and the last block of step 2 need administrator rights and change system settings. Read them before you run them.
 
 ### 1. SSH server on the remote machine
 
-Skip this step if the machine already meets the requirements. Otherwise open PowerShell as administrator on the remote machine. These commands install the OpenSSH server, allow connections only from the local subnet, make PowerShell the login shell and start the server.
+Skip this step if the machine already meets the requirements. Otherwise open PowerShell as administrator on the remote machine. The first block installs the OpenSSH server and looks at its firewall rule. If there is no rule, it creates one that allows connections only from the local subnet. An existing rule is only shown.
 
 ```powershell
 $cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*' | Select-Object -First 1
 Add-WindowsCapability -Online -Name $cap.Name
 
-$rule = 'OpenSSH-Server-In-TCP'
-if (-not (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)) {
-  New-NetFirewallRule -Name $rule -DisplayName 'OpenSSH Server (sshd)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow
+$name = 'OpenSSH-Server-In-TCP'
+$rule = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
+if ($rule) {
+  $rule | Format-List Name, Enabled, Direction, Action, Profile
+  $rule | Get-NetFirewallPortFilter | Format-List Protocol, LocalPort
+  $rule | Get-NetFirewallAddressFilter | Format-List RemoteAddress
+} else {
+  New-NetFirewallRule -Name $name -DisplayName 'OpenSSH Server (sshd)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow -Profile Private,Domain -RemoteAddress LocalSubnet
 }
-Set-NetFirewallRule -Name $rule -Enabled True -Profile Any -RemoteAddress LocalSubnet
+```
 
+A new rule works only on private and domain networks. If `Get-NetConnectionProfile` shows the active network as `Public`, SSH connections stay blocked. If you trust that network, mark it as private: `Set-NetConnectionProfile -InterfaceAlias '<InterfaceAlias>' -NetworkCategory Private`
+
+If the block printed a rule, the installation or someone else created it. Compare it with what you want before you go on:
+
+- It must be `Inbound`, `Allow`, `TCP` and port 22. If it is not, it was made for another purpose or blocks SSH. Find out why before you change it.
+- `RemoteAddress` is `Any`: every address that reaches the machine may connect. This command narrows the rule to the local subnet: `Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -RemoteAddress LocalSubnet`
+- `RemoteAddress` lists addresses: leave it. `LocalSubnet` could allow more computers than the list. Check only that the sending computer is on it.
+- `Profile` does not include the type of the active network (`Get-NetConnectionProfile` shows it): the rule has no effect there. Adding a profile widens the rule. Add `Public` only on a network you trust.
+- `Enabled` is `False`: turn it on with `Enable-NetFirewallRule -Name OpenSSH-Server-In-TCP`, but only after its addresses are right.
+
+Then make PowerShell the login shell and start the server:
+
+```powershell
 if (-not (Test-Path 'HKLM:\SOFTWARE\OpenSSH')) { New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' }
 New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -PropertyType String -Force `
   -Value "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -80,22 +164,38 @@ cat "$HOME/.ssh/runthere_ed25519.pub"
 On the remote machine, add the printed line to the file that matches the account you log in with.
 
 - Standard account: `%USERPROFILE%\.ssh\authorized_keys`
-- Administrator account: `C:\ProgramData\ssh\administrators_authorized_keys`
+- Administrator account: `C:\ProgramData\ssh\administrators_authorized_keys`. **A key in this file gives access to every administrator account on that machine.** Use a standard account if you want narrower access.
+
+The commands below first end the last line of the file if it is still open. Otherwise the new key would be joined to the one before it.
 
 For a standard account, sign in to the remote machine with that account and run this in PowerShell:
 
 ```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh"
-Add-Content -Path "$env:USERPROFILE\.ssh\authorized_keys" -Value '<printed line>' -Encoding ascii
+$file = "$env:USERPROFILE\.ssh\authorized_keys"
+New-Item -ItemType Directory -Force (Split-Path $file)
+if ((Test-Path $file) -and (Get-Content -Raw $file) -match '[^\n]\z') { Add-Content -Path $file -Value '' -Encoding ascii }
+Add-Content -Path $file -Value '<printed line>' -Encoding ascii
 ```
 
-For an administrator account, run this in PowerShell as administrator:
+For an administrator account, open PowerShell as administrator. The file may already contain keys. Look at them, the owner and the permissions first:
 
 ```powershell
 $file = "$env:ProgramData\ssh\administrators_authorized_keys"
-Add-Content -Path $file -Value '<printed line>' -Encoding ascii
-icacls $file /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'
+if (Test-Path $file) { Get-Content $file; Get-Acl $file | Format-List Owner, AccessToString }
 ```
+
+Delete every key that you do not know, before you continue. Be especially careful if the file belongs to an account that is not an administrator, or if such an account may write to it: that account could have added a key. Then add your key and lock the permissions:
+
+```powershell
+$file = "$env:ProgramData\ssh\administrators_authorized_keys"
+if ((Test-Path $file) -and (Get-Content -Raw $file) -match '[^\n]\z') { Add-Content -Path $file -Value '' -Encoding ascii }
+Add-Content -Path $file -Value '<printed line>' -Encoding ascii
+icacls $file /setowner '*S-1-5-32-544'
+icacls $file /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'
+icacls $file
+```
+
+If the last command still shows an account other than `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators` (on a Windows in another language the two names are translated), remove it with `icacls $file /remove '<account>'`.
 
 ### 3. SSH alias on the sending computer
 
@@ -198,6 +298,8 @@ Press Ctrl+C to cancel. The run is then stopped on the remote machine as well. I
 | Option | Meaning |
 |---|---|
 | `--doctor` | Report whether the setup is ready for sending runs. Changes nothing. |
+| `--setup [<account>@<address>]` | Connect this computer to the remote machine: SSH key, SSH alias, setup check. Shows a plan and asks before it writes. |
+| `--yes` | Used with `--setup`: approve the plan without asking. |
 | `--check` | Check the connection and the state of the remote machine |
 | `--dry-run` | Show what would be sent |
 | `--sequence` | Run several command lines in order. Cannot be combined with `--stdin` or `--route`. |
@@ -386,13 +488,14 @@ Most tests that run the remote script need Windows. Some tests use time limits o
 
 Tested:
 
-- The automated tests ran on one Windows 10 computer with Node.js 20 and Windows PowerShell 5.1. They use a stand-in for `ssh`. In the last run 378 tests passed. Two tests that stop `--dry-run` with a signal are skipped on Windows.
+- The automated tests ran on one Windows 10 computer with Node.js 20 and Windows PowerShell 5.1. They use a stand-in for `ssh`. In the last run 525 tests passed and 3 were skipped. Two of the skipped tests stop `--dry-run` with a signal and do not run on Windows. The third needs a session without administrator rights.
 - A trial with a small project without packages ran between two Windows 10 computers with Node.js 20. It covered `--doctor`, `--check`, `--dry-run`, the first setup, uncommitted changes, exit codes, `--sequence`, `--collect`, `--stdin`, `--timeout`, the secret file check, `--history` and `--show-output`.
 
 Not tested:
 
 - With a real remote machine: package installation, fetching from `origin`, two runs at the same time, cancelling with Ctrl+C and a lost connection
-- The setup commands in this file (they have not been run in this form on any computer) and the removal steps
+- The manual setup commands in this file (they have not been run in this form on any computer) and the removal steps
+- A first installation with `setup-remote.ps1` on Windows 10 or 11, and the firewall rule between two separate machines. See [Quick start](#quick-start) for what was tried. Its automated tests use a stand-in for the system.
 - Linux or macOS as the sending computer
 - Node.js versions other than 20
 - Windows 11 and Windows Server
@@ -406,7 +509,7 @@ Not tested:
 
 **"no connection" (exit code 255).** Check that the remote machine is on and that `ssh runthere` works without a prompt. If you use another alias, check `RUNTHERE_HOST`.
 
-**"the ssh login shell of the remote machine is not PowerShell".** Set `DefaultShell` as shown in [Setup](#setup).
+**"the ssh login shell of the remote machine is not PowerShell".** Set `DefaultShell` as shown in [Manual setup](#manual-setup).
 
 **"TRANSFER BLOCKED" because of a file name.** Add a real secret to `.gitignore`. If the file is harmless, use `--allow-secret` once or `allowSecrets` permanently. A leading `/` in a pattern means the repository root. In Git Bash write `./` instead.
 

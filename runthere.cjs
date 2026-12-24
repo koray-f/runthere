@@ -142,6 +142,13 @@ const STALE_SEND_HOURS = 24
 const STALE_BUNDLE_RE = /^runthere-.+-([0-9]{8}-[0-9]{6}-[0-9a-f]{8})\.bundle(?:\.lock)?$/
 const STALE_PACKAGE_RE = /^runthere-collect-([0-9]{8}-[0-9]{6}-[0-9a-f]{4})-[0-9a-f]{16}\.package$/
 const STALE_SCRIPT_RE = /^runthere-run-[0-9]+-[0-9]+\.ps1(?:\.claim|\.cancel)?$/
+/** A slot's command and output files: slot-<computer>-<n>.cmd, .out, .<m>.out. A lock file alone is not proof of ownership. */
+const STALE_SLOT_RE = /^slot-[A-Za-z0-9._-]+-[0-9]+(?:\.cmd|(?:\.[0-9]+)?\.out)$/
+/**
+ * The output file of a run log entry is named <run ID>-<copy>.txt (outputName): only those count towards the limit and only those
+ * are deleted.
+ */
+const RUN_OUTPUT_RE = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}-[A-Za-z0-9._-]+\.txt$/
 /** Temporary folder of the dry run: runthere-dry-run-<process ID>-<random>; it may contain the contents of secret files. */
 const PREVIEW_DIR_PREFIX = 'runthere-dry-run-'
 const PREVIEW_DIR_RE = /^runthere-dry-run-(?:(\d+)-)?[A-Za-z0-9]{6}$/
@@ -374,6 +381,7 @@ const USAGE = `Usage: node <path>/runthere.cjs [--name <name>] [--source <name>]
        node <path>/runthere.cjs [--name <name>] [--source <name>] --sequence "<command 1>" "<command 2>" ...
        node <path>/runthere.cjs --route [--source <name>] [--stdin] <command> [arguments]
        node <path>/runthere.cjs --dry-run [<command>]
+       node <path>/runthere.cjs --setup [<account>@<address>] [--dry-run] [--yes]
        node <path>/runthere.cjs --doctor
        node <path>/runthere.cjs --link-deps
        node <path>/runthere.cjs --check
@@ -381,8 +389,8 @@ const USAGE = `Usage: node <path>/runthere.cjs [--name <name>] [--source <name>]
        node <path>/runthere.cjs --show-output <run ID>
        node <path>/runthere.cjs --hook   (PreToolUse hook: reads the hook input from stdin)
   --name <name>   name in the run log and preferred slot (default: branch name; this computer's name is added on the remote machine)
-  --check         check the connection and the main copy on the remote machine; runs no command;
-                  uploads a temporary script that deletes itself, changes no run and no copy
+  --check         check the connection and the main copy; runs no command; uploads a temporary script that deletes itself,
+                  changes no run and no copy
   --sequence      each argument is one command line: prepare once, run in order, one log entry each; a failure does not stop the
                   rest, the exit code is the first failure's (e.g. --sequence "npx tsc --noEmit" "npx vitest run")
   --raw           with --history: print the log records as raw JSON lines
@@ -399,11 +407,15 @@ const USAGE = `Usage: node <path>/runthere.cjs [--name <name>] [--source <name>]
                   the command's exit code does not change)
   --dry-run       show what would be sent: files, commits, package size, secret file check; sends nothing, writes nothing, runs nothing
   --allow-secret <path> let a new file whose name looks like a secret go this time (path or pattern, repeatable; permanent: setting "allowSecrets")
+  --setup [<account>@<address>] connect this computer to the remote machine: create a key, put the public key on the remote machine,
+                  add the alias to ~/.ssh/config, then run --doctor. Shows the plan and asks first. Only ssh asks for the password.
+                  With --dry-run: the plan only, nothing changes
+  --yes           with --setup: approve the plan without asking (the questions of ssh itself remain)
   --doctor        report whether both computers are ready for sending runs (OK | WARNING | ERROR | SKIPPED); changes nothing, takes no command,
                   also works outside a repository. Exit code: 0, ${INFRA_EXIT_CODE} with an ERROR, ${SSH_CONNECT_FAILED} without a connection
   --source        origin stored in the run log: hook | pre-push | bridge | manual (default manual)
   --link-deps     link the main worktree's node_modules into this worktree (when the dependency files are the same; instead of npm ci)
---hook, --history, --show-output, --check, --link-deps and --doctor take no command and cannot be combined with each other or with --route, --dry-run or --sequence (exit code ${USAGE_EXIT_CODE}).
+--hook, --history, --show-output, --check, --doctor, --link-deps and --setup take no command and cannot be combined with each other or with --route, --dry-run or --sequence (exit code ${USAGE_EXIT_CODE}); only --setup --dry-run is valid.
 The command runs in the remote counterpart of the current folder (a subfolder if you are in one; also with --sequence and --stdin).
 Settings: runthere.json → "runthere" (remoteFolder, install, prepare, env, dependencyFiles, memoryMb, remoteOnlyComputers, strictComputers, heavyPatterns, fetchOrigin, slots, timeoutMinutes, prepareTimeoutMinutes, disconnectGraceSeconds, collect, collectLimitMb, collectLimitFiles, allowSecrets, sendWarnMb, sendLimitMb, cleanOnBranchChange). Remote machine: ssh alias from ${HOST_ENV}, default ${DEFAULT_HOST}. Sender name: ${COMPUTER_ENV} (default: computer name).`
 
@@ -416,7 +428,7 @@ const VALUE_OPTIONS = new Map([['--name', 'name'], ['--computer', 'computer'], [
 const LIST_OPTIONS = new Set(['--collect', '--allow-secret'])
 /** Options without a value: option → field in opts. */
 const FLAG_OPTIONS = new Map([['--history', 'history'], ['--check', 'check'], ['--hook', 'hook'], ['--route', 'route'], ['--stdin', 'input'],
-  ['--link-deps', 'deps'], ['--sequence', 'sequence'], ['--raw', 'raw'], ['--dry-run', 'preview'], ['--help', 'help'], ['-h', 'help'], ['--doctor', 'audit']])
+  ['--link-deps', 'deps'], ['--sequence', 'sequence'], ['--raw', 'raw'], ['--dry-run', 'preview'], ['--help', 'help'], ['-h', 'help'], ['--doctor', 'audit'], ['--setup', 'connect'], ['--yes', 'yes']])
 /** Source in the log: who sent the run (suggestion of the gate, pre-push hook, a bridge, by hand). */
 const SOURCES = ['hook', 'pre-push', 'bridge', 'manual']
 /**
@@ -447,10 +459,11 @@ const MODES = [
   { option: '--check', key: 'check' },
   { option: '--doctor', key: 'audit' },
   { option: '--link-deps', key: 'deps' },
+  { option: '--setup', key: 'connect' },
   { option: '--route', key: 'route', command: true },
   { option: '--dry-run', key: 'preview', command: true },
 ]
-const COMBINABLE_MODES = ['--route', '--dry-run']
+const COMBINABLE_MODES = [['--route', '--dry-run'], ['--setup', '--dry-run']]
 /** Filters that also mean --history on their own (validateLogOptions): if --history was not written, the message shows these. */
 const HISTORY_FILTERS = [['--raw', 'raw'], ['--computer', 'computer'], ['--limit', 'limit']]
 
@@ -464,7 +477,7 @@ function validateModes(opts) {
   const modes = MODES.filter(({ key }) => given(key))
   if (filter) modes.push({ option: filter[0] })
   const names = modes.map((m) => m.option)
-  if (names.length > 1 && !names.every((n) => COMBINABLE_MODES.includes(n))) throw new Error(`${names.join(' and ')} cannot be combined`)
+  if (names.length > 1 && !COMBINABLE_MODES.some((pair) => names.every((n) => pair.includes(n)))) throw new Error(`${names.join(' and ')} cannot be combined`)
   const commandless = modes.find((m) => !m.command)
   if (commandless && opts.sequence) throw new Error(`${commandless.option} and --sequence cannot be combined`)
   if (commandless && opts.command.length) throw new Error(`${commandless.option} takes no command; to run a command, remove ${commandless.option}`)
@@ -483,11 +496,11 @@ function validateLimits(opts) {
 
 /**
  * Options come before the command; `--` is optional.
- * → { name?, source?, collect?, allowSecrets?, preview, check, hook, route, input, deps, help, history, computer?, limit?, output?,
- * command }
+ * → { name?, source?, collect?, allowSecrets?, target?: { user, address }, connect, yes, preview, check, hook, route, input, deps,
+ * help, history, computer?, limit?, output?, command }
  */
 function parseArgs(argv) {
-  const opts = { name: undefined, source: undefined, collect: undefined, computer: undefined, limit: undefined, output: undefined, command: [] }
+  const opts = { name: undefined, source: undefined, collect: undefined, computer: undefined, limit: undefined, output: undefined, target: undefined, command: [] }
   for (const key of FLAG_OPTIONS.values()) opts[key] = false
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -508,11 +521,18 @@ function parseArgs(argv) {
       continue
     }
     if (arg.startsWith('--')) throw new Error(`Unknown option: ${arg}`)
+    // The target of --setup may also stand between the options
+    if (opts.connect && opts.target === undefined) {
+      opts.target = arg
+      continue
+    }
     opts.command = argv.slice(i)
     break
   }
   if (opts.help) return opts
   const commandless = validateModes(opts)
+  if (opts.yes && !opts.connect) throw new Error('--yes is only used together with --setup')
+  if (opts.target !== undefined) opts.target = parseTarget(opts.target)
   if (opts.name !== undefined && !sanitizeName(opts.name || '')) throw new Error('--name needs a name')
   if (opts.name !== undefined && validRefName(cleanName(opts.name)) !== cleanName(opts.name)) throw new Error('--name must not contain ".." or end with ".lock" (not a valid git ref name)')
   if (opts.source !== undefined && !SOURCES.includes(opts.source)) throw new Error(`--source must be one of: ${SOURCES.join(', ')}`)
@@ -1765,7 +1785,7 @@ function Save-Output($job, $lines) {
     Move-Item -Force $tmp (Join-Path $dir $job.OutName)
     $job.Saved = $job.OutName
     $kept = 0; $total = 0
-    foreach ($f in @(Get-ChildItem $dir -Filter '*.txt' | Where-Object { $_.Name -cmatch '^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}-' } | Sort-Object Name -Descending)) {
+    foreach ($f in @(Get-ChildItem $dir -Filter '*.txt' | Where-Object { $_.Name -cmatch $runOutput } | Sort-Object Name -Descending)) {
       $kept += 1; $total += $f.Length
       if (($kept -gt $keepRuns) -or ($total -gt $keepBytes)) { Remove-Item -Force $f.FullName }
     }
@@ -2040,15 +2060,14 @@ function Get-NameTime([string]$name, [string]$pattern) {
 # Leftovers of interrupted runs: only files with the exact names this tool generates that are older than $staleHours hours; for a
 # transfer file the date in its name must be old too (a similar name without an ID, such as runthere-p-backup.bundle, belongs to the
 # user). Bundles, scripts, command and output files (they contain the command and environment values in plain text). A command or
-# output file counts only if it is named like a slot. One without a lock file next to it is not ours; if its lock is not available,
-# the run is still going: it stays.
+# output file needs both a slot name ($staleSlot) and a lock; if its lock is not available, the run is still going: it stays.
 function Remove-StaleFiles {
   try {
     $limit = (Get-Date).AddHours(-$staleHours)
     foreach ($f in @(Get-ChildItem -LiteralPath $env:USERPROFILE -File -Filter 'runthere-run-*' | Where-Object { ($_.Name -cmatch $staleScript) -and ($_.LastWriteTime -lt $limit) })) {
       Remove-Item -LiteralPath $f.FullName -Force
     }
-    foreach ($f in @(Get-ChildItem -LiteralPath $workRoot -File | Where-Object { ($_.Extension -in @('.cmd', '.out')) -and ($_.BaseName -cmatch '^slot-[A-Za-z0-9._-]+-\d+(\.\d+)?$') -and ($_.LastWriteTime -lt $limit) })) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $workRoot -File | Where-Object { ($_.Name -cmatch $staleSlot) -and ($_.LastWriteTime -lt $limit) })) {
       # slot-X-1.out, slot-X-1.2.out (2nd command of a sequence) → slot-X-1.lock
       try { $held = [IO.File]::Open((Join-Path $workRoot "$($f.BaseName -replace '(-\d+)\.\d+$', '$1').lock"), 'Open', 'ReadWrite', 'None') } catch { continue }
       try { Remove-Item -LiteralPath $f.FullName -Force } finally { $held.Dispose() }
@@ -2439,6 +2458,7 @@ function buildRemoteScript(input) {
     `$bundleRef = ${psLiteral(input.bundleRef || `${SNAPSHOT_REF_PREFIX}${name}`)}`,
     `$staleHours = ${STALE_SEND_HOURS}`,
     `$staleBundle = ${psLiteral(STALE_BUNDLE_RE.source)}; $stalePackage = ${psLiteral(STALE_PACKAGE_RE.source)}; $staleScript = ${psLiteral(STALE_SCRIPT_RE.source)}`,
+    `$staleSlot = ${psLiteral(STALE_SLOT_RE.source)}; $runOutput = ${psLiteral(RUN_OUTPUT_RE.source)}`,
     `$senderStages = ${psLiteral(stageJson(stages))}`,
     `$senderSeconds = ${senderSeconds.toFixed(3)}`,
     `$senderStartMs = ${remoteStartMs === null ? '$null' : Math.round(remoteStartMs)}`,
@@ -3641,7 +3661,7 @@ function senderTiming(timer, clock) {
   return { stages: timer.stages, remoteStartMs: clock ? clock.remoteMs - (clock.localMs - timer.startMs) : null }
 }
 
-const NO_CONNECTION = () => `no connection (ssh ${hostName()}). Is the remote machine on, and is this computer set up for it? See README, Setup. `
+const NO_CONNECTION = () => `no connection (ssh ${hostName()}). Is the remote machine on, and is this computer set up for it? First setup: --setup <account>@<address> (see README, Setup). `
   + "You can run the command locally instead."
 
 /** No connection at all: nothing ran. The routing process learns this from the state file, not from the exit code. */
@@ -4151,6 +4171,9 @@ function clockFinding(skew) {
   return auditWarn(`clock difference ${Math.abs(skew)} s (the remote clock is ${skew > 0 ? 'ahead' : 'behind'})`, 'synchronize the clock on both computers (Windows: Settings → Time & language → Sync now)')
 }
 
+/** A running sshd keeps the old PATH: a program installed later is not visible in a new ssh session either. */
+const RESTART_ADVICE = "After installing, when no run is active, run there in PowerShell as administrator: Restart-Service sshd"
+
 /**
  * Value of the remote answer → finding. If the value is empty, the program is missing.
  * @type {Record<string, (value: string) => Finding>}
@@ -4161,8 +4184,8 @@ const REMOTE_JUDGES = {
     const isFit = major > 5 || (major === 5 && minor >= 1)
     return isFit ? auditOk(v) : auditError(`Windows PowerShell 5.1 required (found: ${v || 'none'})`, 'install Windows Management Framework 5.1 on the remote machine')
   },
-  'remote.git': (v) => (v ? auditOk(v) : auditError('git not found', 'install git on the remote machine and check in an ssh session that it is in PATH')),
-  'remote.node': (v) => (v ? auditOk(v) : auditWarn('node not found; package installation and Node commands will not run', "install Node on the remote machine, or leave the install list empty in the settings if the runs do not need Node")),
+  'remote.git': (v) => (v ? auditOk(v) : auditError('git not found', `install git on the remote machine. ${RESTART_ADVICE}`)),
+  'remote.node': (v) => (v ? auditOk(v) : auditWarn('node not found; package installation and Node commands will not run', `install Node on the remote machine, or leave the install list in the settings empty if the project does not need Node. ${RESTART_ADVICE}`)),
   'remote.bash': (v) => auditOk(v ? 'found (the tool does not use bash)' : 'not found (the tool does not use bash)'),
   'remote.disk': (v) => {
     const gb = Number(v) / BYTES_PER_GB
@@ -4245,7 +4268,7 @@ function aliasFinding(host, hasSsh) {
   const resolved = hasSsh ? parseSshHostname(runBrief('ssh', ['-G', host]).stdout) : ''
   if (resolved && resolved !== name) return auditOk(`${host} (${chosenBy}; defined in the ssh settings)`)
   if (name.includes('.') || name.includes(':')) return auditOk(`${host} (${chosenBy}; direct address)`)
-  return auditWarn(`${host} (${chosenBy}) is not defined in ~/.ssh/config`, `add a "Host ${host}" section to ~/.ssh/config or give the name with ${HOST_ENV} (${SETUP_DOC})`)
+  return auditWarn(`${host} (${chosenBy}) is not defined in ~/.ssh/config`, `connect this computer: --setup <account>@<address>; or give an existing name with ${HOST_ENV} (${SETUP_DOC})`)
 }
 
 /**
@@ -4329,7 +4352,7 @@ function auditRemote(project, deadline) {
   const limit = Math.min(SHELL_PROBE_LIMIT_S, secondsLeft())
   const probe = spawnSync('ssh', [...options, host, SHELL_PROBE], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: limit * MS_PER_S, windowsHide: true })
   const shell = loginShell(probe.stdout)
-  const byHand = `try it by hand: ssh ${host} (it must connect without a password or a question; at the first connection confirm the host key yourself). Setup: ${SETUP_DOC}`
+  const byHand = `try it by hand: ssh ${host} (it must connect without a password or a question; at the first connection confirm the host key yourself). First setup or a changed address: --setup <account>@<address> (${SETUP_DOC})`
   if (probe.error) {
     const isSlow = /** @type {NodeJS.ErrnoException} */ (probe.error).code === 'ETIMEDOUT'
     return { ...skipRemote('no connection'), 'ssh.connect': auditError(isSlow ? `timed out: no answer within ${limit} s` : 'ssh could not be started', byHand) }
@@ -4360,9 +4383,12 @@ function auditRemote(project, deadline) {
   return { 'ssh.connect': connected, 'remote.shell': auditOk('PowerShell'), ...readAuditAnswer(res.stdout, { sentMs, receivedMs, timedOut, project }) }
 }
 
-/** --doctor: also works outside a repository. → exit code */
-function runAudit(cwd) {
-  const deadline = processStartMs() + AUDIT_LIMIT_S * MS_PER_S
+/**
+ * --doctor: also runs outside a repository. startMs: start of the time limit (--setup does not count the time it waits for a
+ * person). → exit code
+ */
+function runAudit(cwd, startMs = processStartMs()) {
+  const deadline = startMs + AUDIT_LIMIT_S * MS_PER_S
   readOnlyRun = true
   hostKeyOptions = READ_ONLY_KEY_OPTIONS
   const gitVersion = runBrief('git', ['--version'])
@@ -4381,6 +4407,653 @@ function runAudit(cwd) {
   else for (const id of AUDIT_IDS) findings[id] ??= auditSkip(id === 'remote.write' ? 'cannot be tested without writing' : 'no ssh client')
   console.log(formatAudit(findings, literals))
   return auditExitCode(findings)
+}
+
+// ---------- Connection setup (--setup) ----------
+// The side of this computer: the key, placing the public key on the remote machine once, the ssh configuration. Only ssh asks for
+// the password; the tool does not ask for it, read it or store it.
+// The user's lines in ~/.ssh/config are not changed: a block is appended or the HostName value in the tool's own block is updated,
+// and a backup is made before either.
+
+const SSH_DIR = path.dirname(SSH_CONFIG)
+const KEY_NAME = 'runthere_ed25519'
+const KEY_FILE = path.join(SSH_DIR, KEY_NAME)
+const SHOWN_KEY = `~/.ssh/${KEY_NAME}`
+const SHOWN_CONFIG = '~/.ssh/config'
+const CONNECT_LOCK_NAME = '.runthere-setup.lock'
+/** Marker of the tool's own block: it stands directly above the `Host` line. */
+const CONNECT_MARKER = '# runthere --setup'
+const REMOTE_SETUP = 'setup-remote.ps1'
+const REMOTE_SETUP_PATH = `${REMOTE_SETUP}`
+const MAX_USER_LENGTH = 256
+const MAX_ADDRESS_LENGTH = 253
+const MAX_KEY_COMMENT = 64
+
+/** A reason that stops the setup and is shown to the user as it is. @type {(message: string, exitCode?: number) => Error} */
+const connectStop = (message, exitCode = INFRA_EXIT_CODE) => Object.assign(new Error(message), { exitCode })
+
+/** Letters (of any language), digits, space, `. _ -` and `DOMAIN\account`. No "-" after a space: newer ssh versions reject that too. */
+const TARGET_USER_RE = /^(?:[\p{L}\p{N}_][\p{L}\p{N}._-]*\\)?[\p{L}\p{N}_.](?:[\p{L}\p{N}._-]| (?=[\p{L}\p{N}._]))*$/u
+const HOST_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/
+
+/**
+ * `<account>@<address>` → { user, address }; any other form is an error. The values go to ssh as separate arguments and into the
+ * configuration file as lines.
+ */
+function parseTarget(text) {
+  const value = String(text).normalize('NFC')
+  const at = value.lastIndexOf('@')
+  const user = value.slice(0, Math.max(at, 0))
+  const address = value.slice(at + 1)
+  if (at < 1 || user.length > MAX_USER_LENGTH || !TARGET_USER_RE.test(user)) {
+    throw new Error('the --setup target must have the form <account>@<address>; the account may contain only letters, digits, space, dot, _ and - (DOMAIN\\account is also accepted)')
+  }
+  const isNumeric = /^[\d.]+$/.test(address)
+  const isIpv4 = IPV4_RE.test(address) && address.split('.').every((part) => Number(part) <= 255)
+  if (address.length > MAX_ADDRESS_LENGTH || !HOST_NAME_RE.test(address) || (isNumeric && !isIpv4)) {
+    throw new Error('in the --setup target the @ sign must be followed by the computer name or the IPv4 address')
+  }
+  return { user, address }
+}
+
+/**
+ * The alias is written into the configuration file and becomes an argument of ssh: it cannot carry a pattern (*, ?), an account or a
+ * space.
+ */
+function checkedAlias(alias) {
+  if (HOST_NAME_RE.test(alias) && alias.length <= MAX_ADDRESS_LENGTH) return alias
+  throw connectStop(`${HOST_ENV} is not a suitable alias for --setup; only letters, digits, dot, _ and - are allowed`, USAGE_EXIT_CODE)
+}
+
+const sameName = (a, b) => a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase()
+const isSameTarget = (a, b) => sameName(a.user, b.user) && sameName(a.address, b.address)
+
+/** Output of `ssh -G` → the place the alias really points to (including Include and `Host *`). */
+function parseResolved(text) {
+  const all = (key) => [...String(text).matchAll(new RegExp(`^${key}[ \\t]+(.*?)\\r?$`, 'gim'))].map((m) => m[1].trim())
+  const [user = '', address = '', port = '', jump = '', keyAlias = ''] = ['user', 'hostname', 'port', 'proxyjump', 'hostkeyalias'].map((key) => all(key)[0])
+  return { user, address, port, jump, keyAlias, identityFiles: all('identityfile') }
+}
+
+/**
+ * Current state of the alias: missing | same (also when no target was given) | address (same account, other address) | account
+ * (other account).
+ */
+function aliasState(isDefined, resolved, target) {
+  if (!isDefined) return 'missing'
+  if (!target || isSameTarget(resolved, target)) return 'same'
+  return sameName(resolved.user, target.user) ? 'address' : 'account'
+}
+
+/**
+ * The block of the alias in the configuration file; lines are counted from 1. isOwn: the marker, a single name, HostName and its own
+ * HostKeyAlias line are in place.
+ */
+function findAliasBlock(text, alias) {
+  const lines = String(text).replace(/^(?:\uFEFF|\xEF\xBB\xBF)/, '').split('\n').map((line) => line.replace(/\r$/, ''))
+  const start = lines.findIndex((line) => sshAliasDefined(line, alias.toLowerCase()))
+  if (start === -1) return null
+  const next = lines.findIndex((line, i) => i > start && /^\s*(?:Host|Match)[\s=]/i.test(line))
+  const body = lines.slice(start + 1, next === -1 ? lines.length : next)
+  const lineOf = (key) => {
+    const i = body.findIndex((line) => new RegExp(`^\\s*${key}[\\s=]`, 'i').test(line))
+    return i === -1 ? null : start + i + 2
+  }
+  const hostNameLine = lineOf('HostName')
+  const isOwn = start > 0 && lines[start - 1].trim() === CONNECT_MARKER && lines[start].trim() === `Host ${alias}`
+    && hostNameLine !== null && body.some((line) => line.trim() === `HostKeyAlias ${alias}`)
+  return { line: start + 1, hostNameLine, userLine: lineOf('User'), isOwn }
+}
+
+/**
+ * The block that goes to the end of the configuration file. The host key is stored under the alias name: the same machine is
+ * recognized even if the address changes.
+ */
+function aliasBlock(alias, { user, address }) {
+  return [
+    CONNECT_MARKER,
+    `Host ${alias}`,
+    `  HostName ${address}`,
+    `  User ${user.includes(' ') ? `"${user}"` : user}`,
+    `  IdentityFile ${SHOWN_KEY}`,
+    '  IdentitiesOnly yes',
+    `  HostKeyAlias ${alias}`,
+  ]
+}
+
+/**
+ * Bytes to append to the existing configuration: with the line ending of the file; an open last line is closed first. @param {Buffer
+ * | null} before
+ */
+function blockBytes(before, block) {
+  const text = before ? before.toString('latin1') : ''
+  const eol = /\r?\n/.exec(text)?.[0] || '\n'
+  const lead = `${text && !text.endsWith('\n') ? eol : ''}${text ? eol : ''}`
+  return Buffer.from(`${lead}${block.join(eol)}${eol}`, 'utf8')
+}
+
+/** Changes the HostName value in the tool's block; all other bytes stay as they are. @param {Buffer} before */
+function replaceHostName(before, lineNumber, address) {
+  const lines = before.toString('latin1').split('\n')
+  lines[lineNumber - 1] = lines[lineNumber - 1].replace(/^(\s*HostName[\s=]+)\S+/i, (_, head) => `${head}${address}`)
+  return Buffer.from(lines.join('\n'), 'latin1')
+}
+
+/**
+ * Public key text → { base64, line }. Only a single line `ssh-ed25519 <base64> [comment]`; unusual characters in the comment become
+ * "-".
+ */
+function parsePublicKey(text) {
+  const [, base64, comment = ''] = /^ssh-ed25519[ \t]+([A-Za-z0-9+/]{68})(?:[ \t]+([^\x00-\x1F\x7F]*))?$/.exec(String(text).trim()) || []
+  const head = '\0\0\0\x0bssh-ed25519\0\0\0 '
+  if (!base64 || !Buffer.from(base64, 'base64').toString('latin1').startsWith(head)) return null
+  const shown = comment.replace(/[^\w.@-]+/g, '-').slice(0, MAX_KEY_COMMENT)
+  return { base64, line: `ssh-ed25519 ${base64}${shown ? ` ${shown}` : ''}` }
+}
+
+/**
+ * The script that adds the key on the remote machine (Windows PowerShell 5.1, ASCII). Same rule as setup-remote.ps1: detecting an
+ * administrator (sshd reads an administrator
+ * account's key only from the shared file), permission first and the line after it, the prefixed line. Permissions change only in
+ * the shared key file (owned by Administrators or
+ * SYSTEM, only these two have access); an existing line is never changed. If the owner of a non-empty shared file is not an
+ * administrator or an account that is not an administrator can write it, the
+ * keys in it are not trusted: it is not touched. Answer on stdout: ADDED | ALREADY-PRESENT | PREFIXED (a prefix such as command= at
+ * the start of the line) | UNTRUSTED <SID …> | ERROR <reason>.
+ */
+function buildKeyScript({ base64, line }) {
+  return [
+    "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'",
+    // -creplace: on a Windows with a Turkish locale a case-insensitive comparison would turn the letter I into "?" as well
+    'function Say($m){[Console]::Out.WriteLine(($m -creplace \'[^\\x20-\\x7E]\',\'?\'))}',
+    'try{',
+    "$a=([Security.Principal.WindowsPrincipal]($m=[Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or $(try{@(Get-LocalGroupMember -SID 'S-1-5-32-544' -ea Stop|%{\"$($_.SID)\"}) -contains $m.User.Value}catch{$false})",
+    "$f=if($a){\"$env:ProgramData\\ssh\\administrators_authorized_keys\"}else{\"$env:USERPROFILE\\.ssh\\authorized_keys\"}",
+    "if($a -and @(gi -LiteralPath $f,(Split-Path $f) -Force -ea 0|?{$_.Attributes -band 1024}).Count){throw 'authorized keys path is a link'}",
+    '[void][IO.Directory]::CreateDirectory((Split-Path $f))',
+    `function Find{[IO.File]::ReadAllLines($f)|?{$_ -notmatch '^\\s*#' -and $_ -cmatch '(^|\\s)ssh-ed25519\\s+${base64.replace(/\+/g, '\\+')}(\\s|$)'}|select -First 1}`,
+    // Empty append: if the file appeared in the meantime its content is not cut off
+    "if(-not(Test-Path -LiteralPath $f)){[IO.File]::AppendAllText($f,'')}",
+    '$b=[IO.File]::ReadAllBytes($f)',
+    "if($b -contains 0){throw 'authorized keys file is not plain text'}",
+    // 1024: connection · 4096: inheritance off · 2032127: full control · 1342963718 (0x500C0006, same as setup-remote.ps1): write,
+    // append, change permissions or owner, generic write or all
+    "$s='S-1-5-32-544','S-1-5-18'",
+    'function Cacls{icacls $f @args|Out-Null;if($LASTEXITCODE){throw "icacls exit $LASTEXITCODE"}}',
+    'function Acl{$d=New-Object Security.AccessControl.RawSecurityDescriptor (Get-Acl -LiteralPath $f).Sddl;$e=$d.DiscretionaryAcl',
+    '$x=@($e|%{$_.SecurityIdentifier.Value}|?{$_ -notin $s}|select -Unique);$o="$($d.Owner)" -in $s',
+    "$g=@($e|?{$_.AceType -eq 'AccessAllowed' -and ($_.AccessMask -band 2032127) -eq 2032127}|%{$_.SecurityIdentifier.Value})",
+    '$w=@("$($d.Owner)")+@($e|?{$_.AceType -like \'AccessAllowed*\' -and $_.AccessMask -band 1342963718}|%{$_.SecurityIdentifier.Value})',
+    // With no permission list at all (NULL DACL) everyone has full access
+    "if($null -eq $e){$w+='S-1-1-0'}",
+    '@{Other=$x;Owned=$o;Writers=$w;Fit=$o -and -not $x.Count -and ($d.ControlFlags -band 4096) -and $g -contains $s[0] -and $g -contains $s[1]}}',
+    'if($a){$t=$s+@("$($m.User)")+@(try{Get-LocalGroupMember -SID $s[0] -ea Stop|%{"$($_.SID)"}}catch{})', // test skip allowed: if membership cannot be read the list stays empty and an unknown account counts as a stranger (stricter)
+    '$p=Acl;$u=@($p.Writers|?{$_ -notin $t}|select -Unique);if($u.Count -and $b.Length){Say "UNTRUSTED $u";exit 1}',
+    'if(-not $p.Fit){',
+    "if(-not $p.Owned){Cacls /setowner '*S-1-5-32-544'}",
+    "Cacls /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'",
+    '(Acl).Other|%{Cacls /remove "*$_"}',
+    "if(-not(Acl).Fit){throw 'file permissions differ after writing'}}",
+    // The content is read again right before writing: if an empty file a stranger could write was filled before the permissions were
+    // locked, the key is not added
+    '}$b=[IO.File]::ReadAllBytes($f)',
+    "if($u.Count -and $b.Length){throw 'key file changed during setup, review its keys'}",
+    "$r='ALREADY-PRESENT';$l=Find",
+    "if($l){if($l -cnotmatch '^\\s*ssh-ed25519'){$r='PREFIXED'}}else{",
+    '$n=if($b.Length -and $b[-1] -ne 10){"`n"}else{\'\'}',
+    `[IO.File]::AppendAllText($f,$n+'${line}'+"\`n",[Text.Encoding]::ASCII)`,
+    "if(-not(Find)){throw 'key line not found after writing'}",
+    "$r='ADDED'}",
+    'Say $r;exit 0',
+    '}catch{Say "ERROR $($_.Exception.Message)";exit 1}',
+  ].join('\n')
+}
+
+/** The same line whether the login shell is cmd or PowerShell: one program, no quotes and no separators. */
+const remoteKeyCommand = (key) => `powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(buildKeyScript(key), 'utf16le').toString('base64')}`
+
+/**
+ * Answer of the remote script → { state: 'ADDED' | 'ALREADY-PRESENT' | 'PREFIXED' | 'UNTRUSTED' | 'ERROR' | '', reason }. Empty: the
+ * script did not run or no answer came.
+ */
+function parseKeyAnswer(stdout) {
+  const [, state = '', reason = ''] = /^(ADDED|ALREADY-PRESENT|PREFIXED|UNTRUSTED|ERROR)(?: (.*?))?\r?$/m.exec(String(stdout || '')) || []
+  return { state, reason: plainText(reason, AUDIT_TEXT_MAX) }
+}
+
+/**
+ * Result of a login that asks no question: ok | other-machine | unrecognized | refused | unreachable. The messages of ssh are not
+ * translated, they are always English.
+ */
+function loginOutcome(status, stderr) {
+  // A code below 255 belongs to the remote command: the login succeeded. A larger one is a crash of ssh (Windows)
+  if (status !== null && status < SSH_CONNECT_FAILED) return 'ok'
+  if (/HOST IDENTIFICATION HAS CHANGED|Host key for .+ has changed/i.test(stderr)) return 'other-machine'
+  if (/host key is known for|Host key verification failed/i.test(stderr)) return 'unrecognized'
+  if (/Permission denied|Too many authentication failures/i.test(stderr)) return 'refused'
+  return 'unreachable'
+}
+const LOGIN_TEXT = Object.freeze({
+  'other-machine': 'the address has a host key DIFFERENT from the stored one; it may be another machine, or the machine was reinstalled',
+  unrecognized: 'the host key was not confirmed or is not stored',
+  refused: 'the remote machine did not accept this key',
+  unreachable: 'the remote machine cannot be reached; it is off, the address is wrong or the SSH server is not running',
+})
+
+/** The answer counts as yes only if it is an explicit "y" or "yes". */
+const isYes = (answer) => /^(?:y|yes)$/i.test(String(answer).trim())
+
+/**
+ * Plan → screen text. steps: [what, now, planned | null]; null: a step already done. added: the lines to be appended.
+ * @param {{ alias: string, target: { user: string, address: string }, steps: Array<Array<string | null>>, added?: string[] }} plan
+ */
+function formatConnectPlan({ alias, target, steps, added = [] }) {
+  return [
+    `Connection plan (alias: ${alias}, target: ${target.user}@${target.address})`,
+    ...steps.map(([what, now, next]) => `  ${what}: ${next === null ? 'already done' : `${now} → ${next}`}`),
+    ...(steps.some(([what, , next]) => what === LOGIN_STEP && next !== null) ? [`  ${SHARED_KEY_NOTE}`] : []),
+    ...(added.length ? [`  Lines to be appended to ${SHOWN_CONFIG}:`, ...added.map((line) => `    ${line}`)] : []),
+  ].join('\n')
+}
+
+/** If login with a password does not work: the public key is carried over by hand. */
+const handoverText = () => [
+  'If login with a password does not work, carry the key over by hand (Windows does not allow remote login to an account without a password):',
+  `  1. Copy only this file to the remote machine, on a USB stick or a network share: ${SHOWN_KEY}.pub`,
+  `  2. On the remote machine, in the folder of the file ${REMOTE_SETUP}, in PowerShell as administrator: powershell -NoProfile -ExecutionPolicy Bypass -File .\\${REMOTE_SETUP} -PublicKeyFile <file.pub>`,
+  '  3. Run the same command here again.',
+].join('\n')
+
+/** @param {string} program @param {string[]} args */
+const runQuiet = (program, args) => spawnSync(program, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: SHELL_PROBE_LIMIT_S * MS_PER_S, windowsHide: true })
+
+/** Where the ssh arguments (alias or direct address) point today; null if ssh cannot read its own configuration. */
+function resolveDestination(destination) {
+  const run = runQuiet('ssh', ['-G', ...destination])
+  return run.error || run.status !== 0 ? null : parseResolved(run.stdout)
+}
+
+/**
+ * No shared connection is used: an attempt through a connection opened with a password does not prove the key. LogLevel: a QUIET in
+ * the configuration would swallow the message the reason is read from.
+ */
+const FRESH_CONNECTION = ['-o', 'ControlPath=none', '-o', 'ClearAllForwardings=yes', '-o', 'LogLevel=ERROR']
+
+/**
+ * Tries the passwordless login (it does not prove with which key: the ssh configuration may offer another one): asks nothing, does
+ * not write to known_hosts, does not accept an unknown host. → loginOutcome
+ */
+function tryLogin(destination) {
+  const run = spawnSync('ssh', [...READ_ONLY_KEY_OPTIONS, ...SSH_OPTIONS, ...FRESH_CONNECTION, ...destination, 'exit 0'], {
+    encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: SHELL_PROBE_LIMIT_S * MS_PER_S, windowsHide: true,
+  })
+  return loginOutcome(run.status, run.stderr || '')
+}
+
+/** The ssh arguments that go directly to the address before the configuration is written. */
+const directDestination = (alias, { user, address }) => ['-o', `HostKeyAlias=${alias}`, '-o', 'IdentitiesOnly=yes', '-i', KEY_FILE, '-l', user, address]
+
+const pathExists = (file) => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined
+
+/** The key of this computer; null if there is none. With a half, mismatched or unusable key it stops and does not touch the file. */
+function readLocalKey() {
+  const [hasPrivate, hasPublic] = [KEY_FILE, `${KEY_FILE}.pub`].map(pathExists)
+  if (!hasPrivate && !hasPublic) return null
+  if (hasPrivate !== hasPublic) {
+    const [there, missing] = hasPrivate ? [SHOWN_KEY, `${SHOWN_KEY}.pub`] : [`${SHOWN_KEY}.pub`, SHOWN_KEY]
+    throw connectStop(`half of the key is there: ${there} exists, ${missing} missing. Nothing was overwritten. ${hasPrivate ? 'Put the missing file back' : 'Put the private key back'}, or move the existing file elsewhere, then run again`)
+  }
+  const key = parsePublicKey(readTextFile(`${KEY_FILE}.pub`))
+  if (!key) throw connectStop(`${SHOWN_KEY}.pub is not a single-line ssh-ed25519 key. The file was not touched`)
+  const derived = runQuiet('ssh-keygen', ['-y', '-P', '', '-f', KEY_FILE])
+  if (derived.status === 0) {
+    if (parsePublicKey(derived.stdout)?.base64 !== key.base64) throw connectStop(`${SHOWN_KEY} and ${SHOWN_KEY}.pub are not parts of the same key. The files were not touched`)
+    return key
+  }
+  // A key with a passphrase works without a question only if ssh-agent holds it
+  if (String(runQuiet('ssh-add', ['-L']).stdout || '').includes(key.base64)) return key
+  throw connectStop(`${SHOWN_KEY} has a passphrase or cannot be read; the tool uses the key without asking. If the key has a passphrase, first add it to ssh-agent (ssh-add ${SHOWN_KEY}), then run again. The file was not touched`)
+}
+
+/**
+ * The keys in the shared administrator file cannot be trusted: a person looks first. The permission lines are built only from values
+ * that look like a SID (the answer comes from the remote side).
+ */
+function unsafeKeyFileText(reason) {
+  const others = (reason.match(/S-1-\d+(?:-\d+)+/g) || []).filter((sid) => !['S-1-5-32-544', 'S-1-5-18'].includes(sid))
+  return [
+    `the shared administrator key file on the remote machine is not empty, and an account that is not an administrator can change it or owns it (${others.join(', ') || 'notKnown'}). It may contain a key you do not know. The file was not touched, ${SHOWN_CONFIG} did not change.`,
+    "In PowerShell as administrator on the remote machine:",
+    '  1. Open the file and delete the lines you do not know: notepad "$env:ProgramData\\ssh\\administrators_authorized_keys"',
+    '  2. If you know all remaining lines, fix the owner and the permissions:',
+    ...['/setowner "*S-1-5-32-544"', '/inheritance:r /grant "*S-1-5-32-544:F" "*S-1-5-18:F"', ...others.map((sid) => `/remove "*${sid}"`)]
+      .map((args) => `     icacls "$env:ProgramData\\ssh\\administrators_authorized_keys" ${args}`),
+    '  3. Run the same command here again.',
+  ].join('\n')
+}
+
+const PREFIXED_KEY = 'The key is in the remote file with a special option (a prefix such as command= at the start of the line)'
+
+function createLocalKey() {
+  const run = runQuiet('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', `${computerName()}-${CONFIG_KEY}`, '-f', KEY_FILE])
+  const key = run.status === 0 ? parsePublicKey(readTextFile(`${KEY_FILE}.pub`)) : null
+  if (!key) throw connectStop('ssh-keygen could not create the key; nothing else changed')
+  console.log(`Key created: ${SHOWN_KEY}`)
+  return key
+}
+
+/**
+ * Puts the public key on the remote machine: ssh uses the terminal and asks about the host key and the password itself. At the end
+ * the passwordless login is tried. knownName: the name of the machine in known_hosts.
+ */
+function introduceKey(destination, key, knownName) {
+  if (!require('node:tty').isatty(0) && !process.env.SSH_ASKPASS) {
+    throw connectStop(`ssh cannot ask a question in this window, no connection was opened. Run the command in a PowerShell or cmd window.\n${handoverText()}`)
+  }
+  console.log([
+    'ssh may ask questions now:',
+    '  - At the host key question compare the fingerprint with the one on the screen of the remote machine. If they are the same type yes, otherwise type no.',
+    '  - At the password question type the password of the account. A PIN does not work.',
+  ].join('\n'))
+  // stdout carries only the answer; ssh writes its questions directly to the terminal. windowsHide is not set: it would detach ssh
+  // from the terminal
+  const run = spawnSync('ssh', ['-n', '-o', 'StrictHostKeyChecking=ask', '-o', 'VerifyHostKeyDNS=no', ...SSH_OPTIONS.map((o) => (o === 'BatchMode=yes' ? 'BatchMode=no' : o)),
+    '-o', 'ControlMaster=no', ...FRESH_CONNECTION, ...destination, remoteKeyCommand(key)], { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] })
+  const { state, reason } = parseKeyAnswer(run.stdout)
+  if (state === 'UNTRUSTED') throw connectStop(unsafeKeyFileText(reason), SSH_CONNECT_FAILED)
+  const outcome = tryLogin(destination)
+  if (outcome === 'ok') {
+    console.log(state === 'ADDED' ? 'The key was added to the remote machine, passwordless login works.' : 'Passwordless login works.')
+    if (state === 'ERROR') console.error(`runthere: WARNING: the key step reported an error on the remote machine: ${reason}`)
+    if (state === 'PREFIXED') console.error(`runthere: WARNING: ${PREFIXED_KEY}. Not changed. Sending runs may not work.`)
+    return
+  }
+  // Carrying the key over by hand does not solve this: ssh refuses the machine
+  if (outcome === 'other-machine') throw connectStop(`passwordless login could not be set up: ${LOGIN_TEXT[outcome]}. ${SHOWN_CONFIG} did not change.${oldKeyHint(knownName)}`, SSH_CONNECT_FAILED)
+  const remote = { ERROR: ` Error reported by the remote machine: ${reason}.`, ADDED: ` The key was added to the remote file but login still failed; ${REMOTE_SETUP} has to be run again on the remote machine.`,
+    'ALREADY-PRESENT': ` The key is already in the remote file but login fails; ${REMOTE_SETUP} has to be run again on the remote machine.`, PREFIXED: ` ${PREFIXED_KEY}. Not changed; remove the prefix by hand on the remote machine.` }[state] || ''
+  throw connectStop(`passwordless login could not be set up: ${LOGIN_TEXT[outcome]}.${remote} ${SHOWN_CONFIG} did not change.\n${handoverText()}`, SSH_CONNECT_FAILED)
+}
+
+/** @returns {Buffer | null} null if there is no file */
+function readSshConfig() {
+  let bytes
+  try {
+    bytes = fs.readFileSync(SSH_CONFIG)
+  } catch (e) {
+    if (e.code === 'ENOENT') return null
+    throw connectStop(`${SHOWN_CONFIG} could not be read (${e.code}); nothing changed`)
+  }
+  if (bytes.includes(0)) throw connectStop(`${SHOWN_CONFIG} is a UTF-16 or binary file; ssh cannot read it either. Save the file as UTF-8, then run again. Nothing changed`)
+  return bytes
+}
+
+const sameBytes = (a, b) => (a && b ? a.equals(b) : a === b)
+
+/**
+ * Directly before writing: is the file still as planned; then a backup with a unique name. The name is shown before writing, so that
+ * it is known even if the process dies halfway. → the shown name ('' if there is no file)
+ */
+function backUpConfig(before) {
+  if (!sameBytes(before, readSshConfig())) throw connectStop(`${SHOWN_CONFIG} changed in the meantime; the file was not written. Run the command again`)
+  if (!before) return ''
+  const name = `config.backup-${runId()}`
+  try {
+    fs.writeFileSync(path.join(SSH_DIR, name), before, { flag: 'wx', mode: 0o600 })
+  } catch (e) {
+    throw connectStop(`${SHOWN_CONFIG} could not be backed up (${e.code}); the file was not written`)
+  }
+  console.log(`Backup: ~/.ssh/${name}`)
+  return `~/.ssh/${name}`
+}
+
+/**
+ * Cuts off the appended tail; if the file no longer ends with those bytes it is not touched. A change the user made elsewhere in the
+ * meantime stays. @returns {boolean}
+ */
+function cutTail(added, wasMissing) {
+  try {
+    const now = readSshConfig()
+    if (!now || now.length < added.length || !now.subarray(now.length - added.length).equals(added)) return false
+    const rest = now.length - added.length
+    if (wasMissing && rest === 0 && !fs.lstatSync(SSH_CONFIG).isSymbolicLink()) fs.rmSync(SSH_CONFIG)
+    else fs.truncateSync(SSH_CONFIG, rest)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Returns the configuration to its bytes before the write; if the file is not exactly as the tool wrote it, it is not touched.
+ * isPartial only on a write error: then a
+ * leading part of what was written is the tool's too (otherwise it would bring back a line the user deleted). @returns {boolean}
+ * whether the file is as before
+ */
+function restoreConfig(before, after, isPartial = false) {
+  const old = before || Buffer.alloc(0)
+  try {
+    const now = readSshConfig()
+    if (sameBytes(now, before)) return true
+    if (!now || !(isPartial ? after.subarray(0, now.length) : after).equals(now)) return false
+    if (!before && !fs.lstatSync(SSH_CONFIG).isSymbolicLink()) fs.rmSync(SSH_CONFIG)
+    // Shortening works on a full disk too
+    else if (now.subarray(0, old.length).equals(old)) fs.truncateSync(SSH_CONFIG, old.length)
+    else fs.writeFileSync(SSH_CONFIG, old)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Writes the configuration. If writing fails (full disk, read-only file) it leaves no half line and stops. */
+function writeConfig(write, before, after, backup) {
+  try {
+    write()
+  } catch (e) {
+    const state = restoreConfig(before, after, true) ? 'The file is as before' : `The file may be left incomplete${backup ? `; previous content: ${backup}` : ''}`
+    throw connectStop(`${SHOWN_CONFIG} could not be written (${e.code}). ${state}`)
+  }
+}
+
+/** Does the written configuration really lead to the target. → '' or the reason (which other ssh setting overrides it) */
+function aliasProblem(alias, target) {
+  const now = resolveDestination([alias])
+  if (!now) return 'ssh could not read its own configuration'
+  const outcome = isSameTarget(now, target) ? tryLogin([alias]) : ''
+  if (outcome === 'ok') return ''
+  const overrides = [
+    ...(sameName(now.user, target.user) ? [] : [`User ${now.user}`]),
+    ...(sameName(now.address, target.address) ? [] : [`HostName ${now.address}`]),
+    ...(['', String(SSH_PORT)].includes(now.port) ? [] : [`Port ${now.port}`]),
+    ...(['', 'none'].includes(now.jump) ? [] : [`ProxyJump ${now.jump}`]),
+  ]
+  const why = outcome ? LOGIN_TEXT[outcome] : 'the alias does not point to the target'
+  return `${why}${overrides.length ? `. Another section in the ssh configuration gives: ${overrides.join(', ')}` : ''}`
+}
+
+function appendAlias(before, alias, target) {
+  const added = blockBytes(before, aliasBlock(alias, target))
+  const after = Buffer.concat([before || Buffer.alloc(0), added])
+  const backup = backUpConfig(before)
+  writeConfig(() => fs.appendFileSync(SSH_CONFIG, added, { mode: 0o600 }), before, after, backup)
+  const problem = aliasProblem(alias, target)
+  if (problem) {
+    const undone = cutTail(added, !before) ? 'The appended lines were removed again' : `The appended lines could not be removed, the file may have changed in the meantime; if the section that starts with "${CONNECT_MARKER}" is still there, delete it by hand`
+    throw connectStop(`login with the alias "${alias}" failed: ${problem}. ${undone}`, SSH_CONNECT_FAILED)
+  }
+  console.log(`${SHOWN_CONFIG} updated.`)
+}
+
+/** @param {Buffer} before */
+function updateAddress(before, lineNumber, alias, target) {
+  const after = replaceHostName(before, lineNumber, target.address)
+  const backup = backUpConfig(before)
+  // Written in place: renaming would change a symbolic link and the file permissions
+  writeConfig(() => fs.writeFileSync(SSH_CONFIG, after), before, after, backup)
+  const problem = aliasProblem(alias, target)
+  if (problem) {
+    const undone = restoreConfig(before, after) ? 'The old address was written back' : `The old address could not be written back, or the file changed in the meantime; previous content: ${backup}`
+    throw connectStop(`login with the new address failed: ${problem}. ${undone}`, SSH_CONNECT_FAILED)
+  }
+  console.log(`${SHOWN_CONFIG} updated.`)
+}
+
+/** Only one setup at a time. A lock whose owner is dead is taken over. → release function */
+function takeConnectLock() {
+  const file = path.join(SSH_DIR, CONNECT_LOCK_NAME)
+  fs.mkdirSync(SSH_DIR, { recursive: true, mode: 0o700 })
+  for (const isLastTry of [false, true]) {
+    try {
+      fs.writeFileSync(file, String(process.pid), { flag: 'wx' })
+      return () => fs.rmSync(file, { force: true })
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e
+    }
+    const owner = Number(readTextFile(file))
+    if (isLastTry || !owner || isRunning(owner)) break
+    fs.rmSync(file, { force: true })
+  }
+  throw connectStop(`another --setup is running; nothing changed. If none is running, delete this file: ~/.ssh/${CONNECT_LOCK_NAME}`)
+}
+
+const KEY_STEP = 'key of this computer'
+const LOGIN_STEP = 'passwordless login'
+/**
+ * sshd reads one file for all administrator accounts. The type of the account is not known before the login: it is said as a
+ * condition.
+ */
+const SHARED_KEY_NOTE = 'NOTE: if the account is an administrator on the remote machine, the key is written to the shared administrator file and gives login to ALL administrator accounts on that machine'
+const CONFIG_STEP = 'ssh configuration'
+const keyStep = (key) => [KEY_STEP, 'missing', key ? null : `${SHOWN_KEY} will be created (without a passphrase)`]
+const loginStep = (isDone) => [LOGIN_STEP, 'missing', isDone ? null : 'the public key will be put on the remote machine; ssh may ask about the host key and the password']
+const connectionStop = (outcome, tail) => connectStop(`${LOGIN_TEXT[outcome]}. Nothing changed.${tail}`, SSH_CONNECT_FAILED)
+const oldKeyHint = (knownName) => ` If you are sure that the machine was reinstalled, delete the old entry: ssh-keygen -R ${knownName}`
+
+/** No alias yet: key, remote login, then the configuration. */
+function planNew({ alias, target, before }) {
+  const destination = directDestination(alias, target)
+  const seen = resolveDestination(destination)
+  if (seen && !sameName(seen.address, target.address)) {
+    // The command is suggested only if it will work: an IPv6 address cannot be a target, and a "%h" pattern would redirect the new
+    // address too
+    const isUsable = HOST_NAME_RE.test(seen.address) && sameName(resolveDestination(directDestination(alias, { ...target, address: seen.address }))?.address || '', seen.address)
+    const advice = isUsable ? `If that is the target, give that address: --setup ${target.user}@${seen.address}. If not, fix that HostName line in the ssh configuration` : 'fix that HostName line in the ssh configuration, then run again'
+    throw connectStop(`a section in the ssh configuration redirects the target ${target.address} to the address ${seen.address} (HostName); the key would go there. Nothing changed. ${advice}`, USAGE_EXIT_CODE)
+  }
+  const key = readLocalKey()
+  const outcome = key ? tryLogin(destination) : ''
+  if (outcome === 'unreachable') throw connectionStop(outcome, '')
+  if (outcome === 'other-machine') throw connectionStop(outcome, oldKeyHint(alias))
+  const isDone = outcome === 'ok'
+  return {
+    target,
+    steps: [keyStep(key), loginStep(isDone), [CONFIG_STEP, `no "${alias}"`, `will be appended to ${SHOWN_CONFIG}${before ? ', a backup is made first' : ''}`]],
+    added: aliasBlock(alias, target),
+    apply: () => {
+      const used = key || createLocalKey()
+      if (!isDone) introduceKey(destination, used, alias)
+      appendAlias(before, alias, target)
+    },
+  }
+}
+
+/** The alias already points to the target: the configuration is not touched, only the key is completed if it is missing. */
+function planSame({ alias, resolved, before }) {
+  // The address search is the same as the one of --doctor: a computer name that does not resolve is found here too
+  const options = hostOptions()
+  const destination = [...options, alias]
+  // Match or an environment variable can override the address in the configuration: the plan shows the address that is really
+  // connected to
+  const target = { user: resolved.user, address: options.length ? options[1].slice('HostName='.length) : resolved.address }
+  const knownName = resolved.keyAlias || target.address
+  const outcome = tryLogin(destination)
+  if (outcome === 'ok') return { target, steps: [loginStep(true), [CONFIG_STEP, '', null]], apply: null }
+  if (outcome === 'unreachable') throw connectionStop(outcome, ' If the address of the machine changed, run with the new address: --setup <account>@<new address>')
+  if (outcome === 'other-machine') throw connectionStop(outcome, oldKeyHint(knownName))
+  const samePath = (file) => path.resolve(file.replace(/^~(?=[\\/])/, () => os.homedir())).toLowerCase() === path.resolve(KEY_FILE).toLowerCase()
+  if (!resolved.identityFiles.some(samePath)) {
+    const line = before ? findAliasBlock(before.toString('latin1'), alias)?.line : undefined
+    throw connectStop(`the alias "${alias}" uses another key and login fails: ${LOGIN_TEXT[outcome]}. Nothing changed. `
+      + `To use the key of the tool, add this line to the section ${line ? `in ${SHOWN_CONFIG} line ${line}` : 'in the ssh configuration'}: IdentityFile ${SHOWN_KEY}`, USAGE_EXIT_CODE)
+  }
+  const key = readLocalKey()
+  return { target, steps: [keyStep(key), loginStep(false), [CONFIG_STEP, '', null]], apply: () => introduceKey(destination, key || createLocalKey(), knownName) }
+}
+
+/** Where the line to change by hand is, and its new form. */
+function manualEditText(block, lineNumber, newLine) {
+  if (!block) return `The line of the alias was not found in ${SHOWN_CONFIG}: it may be in a file pulled in by Include, in a general section or written with quotes. The line to write there: ${newLine}`
+  return `${SHOWN_CONFIG} line ${lineNumber || block.line}; the new line to write: ${newLine}`
+}
+
+/** Same account, new address: if the host key equals the stored one, only the HostName in the tool's own block is updated. */
+function planAddress({ alias, target, resolved, before }) {
+  const block = before && findAliasBlock(before.toString('latin1'), alias)
+  const byHand = manualEditText(block, block?.hostNameLine, `HostName ${target.address}`)
+  if (!before || !block?.isOwn || !block.hostNameLine) {
+    throw connectStop(`the alias "${alias}" points to the address ${resolved.address} and the tool did not write this section. Nothing changed. ${byHand}`, USAGE_EXIT_CODE)
+  }
+  const { hostNameLine } = block
+  const outcome = tryLogin(['-o', `HostName=${target.address}`, alias])
+  if (outcome === 'other-machine') throw connectionStop(outcome, '')
+  if (outcome !== 'ok') throw connectionStop(outcome, ` If you are sure it is the same machine, change the address by hand: ${byHand}`)
+  return {
+    target,
+    steps: [loginStep(true), [CONFIG_STEP, `HostName ${resolved.address}`, `HostName ${target.address} (${SHOWN_CONFIG} line ${hostNameLine}), a backup is made first`]],
+    apply: () => updateAddress(before, hostNameLine, alias, target),
+  }
+}
+
+/** Approval: --yes or an explicit "y" in the terminal. Without a terminal it does not ask, it stops. */
+function assertApproved(yes) {
+  if (yes) return
+  if (!require('node:tty').isatty(0)) throw connectStop('approval could not be asked (no terminal); nothing changed. If you approve the plan, add --yes', USAGE_EXIT_CODE)
+  process.stdout.write('Continue? (y/N) ')
+  // Synchronous read: if process.stdin is opened, a pending read can swallow the first line typed at the question of ssh
+  const answer = Buffer.alloc(256)
+  if (!isYes(answer.toString('utf8', 0, fs.readSync(0, answer)))) throw connectStop('cancelled; nothing changed', CANCEL_EXIT_CODE)
+}
+
+/** --setup → exit code (that of --doctor). Reasons that stop it are thrown with connectStop. */
+function runConnect({ target, yes, preview }, cwd) {
+  const alias = checkedAlias(hostName())
+  for (const program of ['ssh', 'ssh-keygen']) {
+    if (runQuiet(program, [program === 'ssh' ? '-V' : '-?']).error) throw connectStop(`${program} was not found. Windows: Settings → Optional features → OpenSSH Client`)
+  }
+  // Attempts made while planning (including the address search) do not write to known_hosts or the address cache
+  readOnlyRun = true
+  hostKeyOptions = READ_ONLY_KEY_OPTIONS
+  const before = readSshConfig()
+  const resolved = resolveDestination([alias])
+  if (!resolved) throw connectStop(`ssh could not read its own configuration; nothing changed. This command shows why: ssh -G ${alias}`)
+  const state = aliasState(sshAliasDefined(readTextFile(SSH_CONFIG), alias.toLowerCase()) || !sameName(resolved.address, alias), resolved, target)
+  if (state === 'account') {
+    const block = before && findAliasBlock(before.toString('latin1'), alias)
+    throw connectStop(`the alias "${alias}" points to another account (${resolved.user}@${resolved.address}). Nothing changed. ${manualEditText(block, block?.userLine, `User ${target.user}`)}. For another alias: ${HOST_ENV}`, USAGE_EXIT_CODE)
+  }
+  if (state === 'missing' && !target) {
+    throw connectStop(`a target is required: --setup <account>@<address>. The script ${REMOTE_SETUP}, run on the remote machine in PowerShell as administrator, prints the account and the address at the end (${REMOTE_SETUP_PATH})`, USAGE_EXIT_CODE)
+  }
+  const plan = { missing: planNew, same: planSame, address: planAddress }[state]({ alias, target, resolved, before })
+  console.log(formatConnectPlan({ alias, ...plan }))
+  if (preview) {
+    console.log('Dry run: nothing changed.')
+    return 0
+  }
+  if (plan.apply) {
+    assertApproved(yes)
+    const release = takeConnectLock()
+    try {
+      plan.apply()
+    } finally {
+      release()
+    }
+  }
+  // The cache is kept by alias name; the same name may have been connected to another machine a moment ago
+  if (plan.apply) fs.rmSync(ADDRESS_CACHE, { force: true })
+  console.log('Checking the setup:')
+  return runAudit(cwd, Date.now())
 }
 
 // ---------- Heavy command gate (PreToolUse hook) ----------
@@ -5297,6 +5970,17 @@ async function main() {
     process.exitCode = runAudit(process.cwd())
     return
   }
+  if (opts.connect) {
+    try {
+      process.exitCode = runConnect(opts, process.cwd())
+    } catch (e) {
+      if (e.exitCode !== undefined) fail(e.message, e.exitCode)
+      // An unexpected file error carries the personal full path
+      e.message = String(e.message).split(os.homedir()).join('~')
+      throw e
+    }
+    return
+  }
   if (opts.route && !opts.preview) {
     try {
       process.exit(routeRun(opts))
@@ -5400,4 +6084,5 @@ module.exports = {
   devServerReason, isStrictComputer, withGitRetry, routeRun, linkDependencies, INPUT_FILE, projectFolder,
   parseSshHostname, parseSshPort, isSameMachine, locateHost, scanCandidates, pickAddress, remoteSubDir, inputPathFrom, resultPaths, entryParts, unpackResults, resultsDir, BASE_MARK, pickHost, hostName, DEFAULT_HOST,
   AUDIT_IDS, formatAudit, auditExitCode, buildAuditScript, readAuditAnswer, clockSkewSeconds, nodeFinding, loginShell, AUDIT_READER, repoFinding,
+  parseTarget, checkedAlias, parseResolved, aliasState, findAliasBlock, aliasBlock, blockBytes, replaceHostName, parsePublicKey, buildKeyScript, unsafeKeyFileText, remoteKeyCommand, parseKeyAnswer, loginOutcome, isYes, formatConnectPlan, CONNECT_MARKER,
 }

@@ -521,22 +521,13 @@ describeWindows('runthere.cjs run log (Windows, locally)', () => {
       put(path.join(home, 'runthere-run-2-2.ps1'))
       put(path.join(home, 'another.ps1'), old)
       put(path.join(workDir, 'slot-PC9-1.lock'))
-      put(path.join(workDir, 'not-ours.cmd'), old)
-      put(path.join(workDir, 'user.lock'))
-      put(path.join(workDir, 'user.cmd'), old)
-      put(path.join(workDir, 'user.out'), old)
+      put(path.join(workDir, 'a-foreign.cmd'), old)
       put(path.join(workDir, 'slot-PC9-1.cmd'), old)
       put(path.join(workDir, 'slot-PC9-1.out'), old)
-      put(path.join(workDir, 'slot-PC9-1.2.out'), old)
-      put(path.join(workDir, 'slot-PC9-1.3.out'))
+      put(path.join(workDir, 'slot-PC9-3.lock'))
+      put(path.join(workDir, 'slot-PC9-3.cmd'))
+      put(path.join(workDir, 'slot-PC9-4.cmd'), old)
       put(path.join(workDir, 'slot-PC9-2.cmd'), old)
-      // a repository the user keeps in the same folder, unchanged for a day: its packages are not deleted
-      const userRepo = path.join(workDir, 'user-repo')
-      const packages = path.join(userRepo, 'node_modules')
-      for (const dir of [path.join(userRepo, '.git'), packages, userRepo]) {
-        fs.mkdirSync(dir, { recursive: true })
-        fs.utimesSync(dir, old, old)
-      }
       const holder = spawn('powershell', ['-NoProfile', '-Command', `$f = [IO.File]::Open('${path.join(workDir, 'slot-PC9-2.lock')}', 'OpenOrCreate', 'ReadWrite', 'None'); 'held'; Start-Sleep 60`])
       try {
         await new Promise((resolve) => holder.stdout.once('data', resolve))
@@ -545,8 +536,7 @@ describeWindows('runthere.cjs run log (Windows, locally)', () => {
         holder.kill()
       }
       expect(fs.readdirSync(home).filter((f) => f.endsWith('.ps1')).sort()).toEqual(['another.ps1', 'body.ps1', 'runthere-run-2-2.ps1'])
-      expect(fs.readdirSync(workDir).filter((f) => /\.(cmd|out)$/.test(f)).sort()).toEqual(['not-ours.cmd', 'slot-PC9-1.3.out', 'slot-PC9-2.cmd', 'user.cmd', 'user.out'])
-      expect(fs.existsSync(packages)).toBe(true)
+      expect(fs.readdirSync(workDir).filter((f) => /\.(cmd|out)$/.test(f)).sort()).toEqual(['a-foreign.cmd', 'slot-PC9-2.cmd', 'slot-PC9-3.cmd', 'slot-PC9-4.cmd'])
     }, PARALLEL_RUN_TIMEOUT_MS)
 
     it('PowerShell invariant: a curly single quote (U+2018-201B) cannot close the script string', () => {

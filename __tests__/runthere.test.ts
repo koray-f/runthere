@@ -60,6 +60,11 @@ describe('runthere.cjs pure parts', () => {
     ['--doctor --dry-run', '--doctor', '--dry-run'],
     ['--doctor --limit 3', '--doctor', '--limit'],
     ['--doctor --sequence a', '--doctor', '--sequence'],
+    ['--setup --check', '--check', '--setup'],
+    ['--setup a@b --doctor', '--doctor', '--setup'],
+    ['--setup --route', '--route', '--setup'],
+    ['--setup --route --dry-run', '--route', '--setup'],
+    ['--setup --sequence a@b', '--setup', '--sequence'],
   ])('modes that exclude each other are a usage error: %s', (line, one, two) => {
     const parse = () => runthere.parseArgs(line.split(' '))
     expect(parse).toThrow(one)
@@ -67,7 +72,7 @@ describe('runthere.cjs pure parts', () => {
     expect(parse).toThrow(/^.*cannot be combined$/)
   })
 
-  it.each(['--check npm test', '--history npm t', '--hook npm t', '--link-deps npm t', '--show-output x npm t', '--raw npm t', '--check -- npm t', '--doctor npm t', '--doctor -- npm t'])('a command next to a mode that takes none is a usage error: %s', (line) => {
+  it.each(['--check npm test', '--history npm t', '--hook npm t', '--link-deps npm t', '--show-output x npm t', '--raw npm t', '--check -- npm t', '--doctor npm t', '--doctor -- npm t', '--setup a@b npm t', '--setup -- npm t'])('a command next to a mode that takes none is a usage error: %s', (line) => {
     expect(() => runthere.parseArgs(line.split(' '))).toThrow(`${line.split(' ')[0]} takes no command`)
   })
 
@@ -90,7 +95,7 @@ describe('runthere.cjs pure parts', () => {
   it('--help prints the help with other options too (0); the temporary script of --check is mentioned in it', () => {
     const run = spawnSync(process.execPath, [path.resolve('runthere.cjs'), '--check', '--route', '--help'], { encoding: 'utf8', env: CLEAN_ENV })
     expect(run.status).toBe(0)
-    expect(run.stdout).toMatch(/--check .*\n\s*uploads a temporary script that deletes itself/)
+    expect(run.stdout).toMatch(/--check .*uploads a temporary script that deletes itself/)
   })
 
   it('time limit and grace period come from the option or the settings; a value out of range is an error', () => {

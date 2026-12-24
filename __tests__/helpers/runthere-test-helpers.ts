@@ -106,6 +106,24 @@ export async function holdFile(tmp: string, file: string, open: 'lock' | 'read')
 }
 
 /**
+ * Fake programs (Windows only): each name becomes an .exe that passes the call on as `node <js> <name> <arguments>`. → the result of
+ * the build
+ */
+export function buildFakePrograms(bin: string, js: string, [first, ...rest]: readonly string[]) {
+  // The tail of the command line goes to node as it is (quotes are not rewritten)
+  const source = `using System; using System.Diagnostics;
+class P { static int Main() {
+  string line = Environment.CommandLine; int i = line[0] == '"' ? line.IndexOf('"', 1) + 1 : line.IndexOf(' ');
+  string tail = i < 0 ? "" : line.Substring(i);
+  var p = new ProcessStartInfo(@"${process.execPath}", "\\"" + @"${js}" + "\\" " + System.IO.Path.GetFileNameWithoutExtension(Process.GetCurrentProcess().MainModule.FileName) + " " + tail);
+  p.UseShellExecute = false; var c = Process.Start(p); c.WaitForExit(); return c.ExitCode; } }`
+  const cs = path.join(bin, 'fake.cs')
+  fs.writeFileSync(cs, `\uFEFF${source}`, 'utf8')
+  return spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+    `Add-Type -TypeDefinition ([IO.File]::ReadAllText('${cs}')) -OutputAssembly '${path.join(bin, `${first}.exe`)}' -OutputType ConsoleApplication; ${rest.map((name) => `Copy-Item '${path.join(bin, `${first}.exe`)}' '${path.join(bin, `${name}.exe`)}'`).join('; ')}`], { encoding: 'utf8' })
+}
+
+/**
  * Fake ssh.exe / scp.exe (Windows only): the tool runs from start to end as it really is, the remote machine is the `home` folder on
  * this computer.
  * -G → hostname/port, `hostname` → machine name, `exit 0` → 0, the rest in PowerShell (as sshd does) inside home. The run is under
@@ -160,18 +178,7 @@ const inner = "require('child_process').spawn('powershell', process.argv.slice(1
 const child = spawn(process.env.FAKE_NODE, ['-e', inner, '--', ...process.argv.slice(2)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
 child.stdout.pipe(process.stdout); child.stderr.pipe(process.stderr)
 child.on('close', (code) => { process.exitCode = code })`)
-  // The tail of the command line goes to node as it is (quotes are not rewritten)
-  const source = `using System; using System.Diagnostics;
-class P { static int Main() {
-  string line = Environment.CommandLine; int i = line[0] == '"' ? line.IndexOf('"', 1) + 1 : line.IndexOf(' ');
-  string tail = i < 0 ? "" : line.Substring(i);
-  var p = new ProcessStartInfo(@"${process.execPath}", "\\"" + @"${js}" + "\\" " + System.IO.Path.GetFileNameWithoutExtension(Process.GetCurrentProcess().MainModule.FileName) + " " + tail);
-  p.UseShellExecute = false; var c = Process.Start(p); c.WaitForExit(); return c.ExitCode; } }`
-  const cs = path.join(bin, 'fake.cs')
-  fs.writeFileSync(cs, `\uFEFF${source}`, 'utf8')
-  const built = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
-    `Add-Type -TypeDefinition ([IO.File]::ReadAllText('${cs}')) -OutputAssembly '${path.join(bin, 'ssh.exe')}' -OutputType ConsoleApplication; Copy-Item '${path.join(bin, 'ssh.exe')}' '${path.join(bin, 'scp.exe')}'`], { encoding: 'utf8' })
-  check(built)
+  check(buildFakePrograms(bin, js, ['ssh', 'scp']))
   const env = Object.fromEntries(Object.entries(CLEAN_ENV).filter(([k]) => k.toUpperCase() !== 'PATH'))
   return { ...env, PATH: `${bin};${process.env.PATH ?? ''}`, RUNTHERE_COMPUTER: 'PC1' } as unknown as NodeJS.ProcessEnv // ProcessEnv may require NODE_ENV in some projects
 }
@@ -468,4 +475,139 @@ export const senderWith = (dirs: () => JobDirs, fakeSsh: FakeSsh) => (extra = {}
 /** The process left hanging by the fake ssh must not hold the folder. */
 export function killHungSsh(tmp: string) {
   killProcs(procsIn(path.join(tmp, 'hung.pid')))
+}
+
+/**
+ * Fake remote machine (--setup tests): identity of the host key, account, added public keys (base64); reply: the ready answer of the
+ * key script, shell: of the shell question.
+ */
+export type FakeMachine = { id: string; user: string; keys: string[]; hasPassword?: boolean; reply?: string; shell?: string }
+
+/**
+ * Fake ssh, ssh-keygen and ssh-add for --setup. The real configuration file is read (Host, Include, the first value wins), the rules
+ * of known_hosts and of the host key (ask, yes)
+ * are applied, the remote machines are in `machines.json`. If the home folder is not inside this lab no fake program does anything
+ * (97).
+ * FAKE_ANSWER: the answer to the host key question · FAKE_PASSWORD: the typed password ("correct" is accepted) · FAKE_AGENT: the key
+ * in ssh-agent · FAKE_DELAY: delay of the shell question (ms) ·
+ * FAKE_WRITE: another program adds a line to the configuration file in between (key = while the key is put · config = after the tool
+ * has added its block · login = while login by alias fails) ·
+ * FAKE_ALIAS: login by alias fails. `LogLevel QUIET` in the configuration swallows the message, as in the real ssh.
+ */
+const fakeConnectSource = (lab: string) => `const fs = require('fs'), os = require('os'), path = require('path')
+const lab = ${JSON.stringify(lab)}, [program, ...args] = process.argv.slice(2), env = process.env
+if (!path.resolve(os.homedir()).startsWith(path.resolve(lab))) { console.error('home folder is not redirected'); process.exit(97) }
+fs.appendFileSync(path.join(lab, 'calls.jsonl'), JSON.stringify([program, ...args]) + '\\n')
+const sshDir = path.join(os.homedir(), '.ssh')
+const read = (file) => { try { return fs.readFileSync(file, 'utf8') } catch { return '' } }
+let isQuiet = false
+const end = (code, message) => { if (message && !isQuiet) console.error(message); process.exit(code) }
+const after = (flag) => args[args.indexOf(flag) + 1]
+// Private key file: "PRIVATE <base64> [LOCKED]"
+if (program === 'ssh-keygen') {
+  if (args.includes('-y')) { const [, key, locked] = read(after('-f')).trim().split(' '); if (locked) end(255, 'incorrect passphrase supplied to decrypt private key'); console.log('ssh-ed25519 ' + key + ' x'); process.exit(0) }
+  if (!args.includes('-t')) process.exit(1)
+  if (fs.existsSync(after('-f'))) end(1, 'already exists')
+  const head = Buffer.from('\\0\\0\\0\\x0bssh-ed25519\\0\\0\\0 ', 'latin1'), key = Buffer.concat([head, require('crypto').randomBytes(32)]).toString('base64')
+  fs.writeFileSync(after('-f'), 'PRIVATE ' + key + '\\n'); fs.writeFileSync(after('-f') + '.pub', 'ssh-ed25519 ' + key + ' ' + after('-C') + '\\n'); process.exit(0)
+}
+if (program === 'ssh-add') { if (env.FAKE_AGENT) { console.log('ssh-ed25519 ' + env.FAKE_AGENT + ' agent'); process.exit(0) } process.exit(1) }
+if (args[0] === '-V') end(0, 'OpenSSH_fake')
+
+const rows = (file) => read(file).split(/\\r?\\n/).flatMap((line) => {
+  const [, key = '', value = ''] = /^\\s*([A-Za-z]+)[\\s=]+(.*?)\\s*$/.exec(line.replace(/^\\uFEFF/, '')) || []
+  return key.toLowerCase() === 'include' ? rows(path.join(sshDir, value)) : [[key.toLowerCase(), value.replace(/^"(.*)"$/, '$1')]]
+})
+const given = {}, files = [], rest = []
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === '-o') { const [key, ...value] = args[i += 1].split('='); given[key.toLowerCase()] ??= value.join('=') } else if (args[i] === '-l') given.user = args[i += 1]
+  else if (args[i] === '-i') files.push(args[i += 1])
+  else if (!['-n', '-G'].includes(args[i])) rest.push(args[i])
+}
+const [host, command] = rest
+let applies = true
+for (const [key, value] of rows(path.join(sshDir, 'config'))) {
+  if (key === 'host') applies = value.split(/\\s+/).some((p) => p === '*' || p === host)
+  else if (key && applies && key === 'identityfile') files.push(value)
+  else if (key && applies) given[key] ??= value
+}
+isQuiet = /^quiet$/i.test(given.loglevel || '')
+const touch = (when) => { if (env.FAKE_WRITE === when) fs.appendFileSync(path.join(sshDir, 'config'), '# interloper\\n') }
+const address = (given.hostname || host).toLowerCase(), user = given.user || 'local'
+if (args.includes('-G')) { if (read(path.join(sshDir, 'config')).includes('# runthere --setup')) touch('settings'); console.log(['host ' + host, 'user ' + user, 'hostname ' + address, 'port ' + (given.port || 22), ...(given.proxyjump ? ['proxyjump ' + given.proxyjump] : []), ...(given.hostkeyalias ? ['hostkeyalias ' + given.hostkeyalias] : []), ...(files.length ? files : ['~/.ssh/id_rsa']).map((f) => 'identityfile ' + f)].join('\\n')); process.exit(0) }
+
+const store = path.join(lab, 'machines.json'), machines = JSON.parse(read(store)), machine = machines[address], known = path.join(sshDir, 'known_hosts'), name = given.hostkeyalias || address
+if (!machine) end(255, 'ssh: connect to host ' + address + ' port 22: Connection refused')
+const saved = read(known).split('\\n').map((l) => l.split(' ')).find(([n]) => n === name)
+if (saved && saved[1] !== machine.id) end(255, '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\\nHost key verification failed.')
+if (!saved && given.stricthostkeychecking === 'yes') end(255, 'No ED25519 host key is known for ' + name + ' and you have requested strict checking.\\nHost key verification failed.')
+if (!saved && given.stricthostkeychecking === 'ask' && env.FAKE_ANSWER !== 'yes') end(255, 'Host key verification failed.')
+if (!saved) fs.appendFileSync(known, name + ' ' + machine.id + '\\n')
+const offered = files.map((f) => read(f.replace(/^~/, os.homedir())).trim().split(' ')).filter(([, key, locked]) => key && (!locked || env.FAKE_AGENT === key)).map(([, key]) => key)
+const isUser = user.toLowerCase() === machine.user.toLowerCase()
+const byPassword = given.batchmode !== 'yes' && machine.hasPassword !== false && env.FAKE_PASSWORD === 'correct'
+if (!isUser || !(offered.some((key) => machine.keys.includes(key)) || byPassword)) end(255, user + '@' + address + ': Permission denied (publickey,password).')
+if (command === 'exit 0') {
+  if (env.FAKE_ALIAS && !args.some((arg) => /^HostName=/.test(arg)) && !args.includes('-l')) { touch('login'); end(255, user + '@' + address + ': Permission denied (publickey).') }
+  process.exit(0)
+}
+const [, encoded] = /-EncodedCommand (\\S+)$/.exec(command) || []
+if (encoded) {
+  touch('key')
+  const [, key] = /'ssh-ed25519 (\\S+)[^']*'/.exec(Buffer.from(encoded, 'base64').toString('utf16le')), reply = machine.reply || (machine.keys.includes(key) ? 'ALREADY-PRESENT' : 'ADDED')
+  if (reply === 'ADDED') machine.keys.push(key)
+  fs.writeFileSync(store, JSON.stringify(machines)); console.log(reply); process.exit(0)
+}
+if (command.startsWith('echo SHELL')) setTimeout(() => console.log(machine.shell || 'SHELL:%OS%:C:/ps'), Number(env.FAKE_DELAY || 0))
+else {
+  fs.readFileSync(0)
+  const answers = { 'remote.powershell': '5.1.1', 'remote.git': 'git version 2', 'remote.node': 'v20.0.0', 'remote.bash': '', 'remote.disk': String(500 * 1024 ** 3), 'remote.base': 'missing', 'remote.origin': 'ok', end: '' }
+  console.log(['CLOCK ' + Date.now(), ...Object.entries(answers).filter(([id]) => id !== 'end').map(([id, v]) => 'AUDIT ' + id + ' ' + v), 'CLOCK ' + Date.now(), 'AUDIT end '].join('\\n'))
+}
+`
+
+/**
+ * The --setup lab: a temporary home folder, fake programs, fake remote machines. Built once; `reset` opens a clean home in every
+ * test.
+ */
+export function connectLab(check: (built: { stderr: string }) => void) {
+  const lab = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'runthere-connect-')))
+  const inLab = (name: string) => path.join(lab, name)
+  const bin = inLab('bin')
+  const home = inLab('home')
+  const outside = inLab('outside-repo')
+  const sshDir = path.join(home, '.ssh')
+  const store = inLab('machines.json')
+  const log = inLab('calls.jsonl')
+  fs.mkdirSync(bin)
+  fs.mkdirSync(outside)
+  const js = path.join(bin, 'fake.cjs')
+  fs.writeFileSync(js, fakeConnectSource(lab))
+  check(buildFakePrograms(bin, js, ['ssh', 'ssh-keygen', 'ssh-add']))
+  const base = Object.fromEntries(Object.entries(CLEAN_ENV).filter(([k]) => !/^(?:PATH|HOME|USERPROFILE|SSH_|RUNTHERE_)/i.test(k)))
+  const env = { ...base, PATH: `${bin};${process.env.PATH ?? ''}`, HOME: home, USERPROFILE: home, RUNTHERE_COMPUTER: 'PC1', FAKE_ANSWER: 'yes', FAKE_PASSWORD: 'correct', SSH_ASKPASS: 'fake-prompt' }
+  /** If the home folder was not redirected the tool does not run at all: it cannot touch the real ~/.ssh. */
+  function run(args: string[], over: Record<string, string | undefined> = {}, nodeArgs: string[] = []) {
+    const used = { ...env, ...over } as unknown as NodeJS.ProcessEnv // ProcessEnv may require NODE_ENV in some projects
+    const seen = spawnSync(process.execPath, ['-p', 'os.homedir()'], { encoding: 'utf8', env: used }).stdout.trim()
+    if (path.resolve(seen) !== path.resolve(home)) throw new Error(`home folder was not redirected: ${seen}`)
+    return spawnSync(process.execPath, [...nodeArgs, path.resolve('runthere.cjs'), ...args], { cwd: outside, encoding: 'utf8', env: used })
+  }
+  return {
+    lab, home, sshDir, run,
+    file: (name: string) => path.join(sshDir, name),
+    machines: (): Record<string, FakeMachine> => JSON.parse(fs.readFileSync(store, 'utf8')),
+    setMachines: (machines: Record<string, FakeMachine>) => fs.writeFileSync(store, JSON.stringify(machines)),
+    calls: (): string[][] => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []),
+    /** Every file in the home folder: relative path → content (base64). */
+    snapshot: () => Object.fromEntries(fs.readdirSync(home, { recursive: true, encoding: 'utf8' }).filter((name) => fs.statSync(path.join(home, name)).isFile())
+      .map((name): [string, string] => [name, fs.readFileSync(path.join(home, name)).toString('base64')])),
+    reset: () => {
+      for (const target of [home, log, store]) fs.rmSync(target, { recursive: true, force: true })
+      fs.mkdirSync(home)
+    },
+    clearLog: () => fs.rmSync(log, { force: true }),
+    /** A child process of a fake ssh that was closed after its time limit holds the folder a moment longer: wait for it. */
+    remove: () => removeJobDirs(lab),
+  }
 }

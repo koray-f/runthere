@@ -10,6 +10,72 @@
 node ../runthere/runthere.cjs npx tsc --noEmit
 ```
 
+## Hızlı başlangıç
+
+`setup-remote.ps1` uzak bilgisayarı hazırlar, `--setup` kendi bilgisayarınızı ona bağlar.
+
+**Neler denendi.** Denemeler bu sürümün daha eski bir hâliyle yapıldı. Aksi yazılmadıkça GitHub'ın geçici Windows Server makinelerinde, iki taraf aynı makinedeyken yapıldı. Betiği çalıştırmadan önce okuyun. Elle yapılan adımlar [Elle kurulum](#elle-kurulum) bölümündedir.
+
+- Yönetici hesabıyla `--setup`, anahtar dosyasının izinleri, takma adla giriş, `--doctor` ve çıkış koduyla birlikte gerçek bir iş Server 2022 ve 2025'te geçti. Parolayı bir sözde terminale insan değil, bir program yazdı.
+- `setup-remote.ps1` ile sıfırdan ilk kurulum Server 2022'de geçti. Server 2025 SSH sunucusuyla gelir: o hâlden kurulum geçti, sunucuyu kaldırıp yeniden kurmak 7 dakikalık sürede bitmedi.
+- Standart hesap, ayrı bir Windows 10 bilgisayarda, önceki bir sürümle ve `ssh`'in önüne konan küçük bir programla denendi. O denemede parolayı dosyalarda arayan tarama 6 kilitli dosyayı okuyamadı.
+- **Denenmedi:** Windows 10 ya da 11'de sıfırdan ilk kurulum (betik orada yalnız `-WhatIf` ile ve değişiklik gerektirmeyen bir bilgisayarda çalıştı), parolanın bir insan tarafından yazılması ve iki ayrı makine arasında güvenlik duvarı kuralı.
+- **Bu denemelerden sonra eklendi, yalnız otomatik testlerle denetlendi:**
+  - Ortak yönetici anahtar dosyasındaki bir anahtar o bilgisayardaki bütün yönetici hesaplarına giriş sağlar. `setup-remote.ps1` ve `--setup` bunu onaydan önce söyler.
+  - Bu dosya boş değilse ve yönetici olmayan bir hesap ona yazabiliyorsa ya da sahibiyse ikisi de durur, dosyaya dokunmaz. `setup-remote.ps1` bunu `-PublicKeyFile` verdiğinizde denetler.
+  - `setup-remote.ps1` bağlantıyı engelleyen güvenlik duvarı kuralında ve yerel ağ dışındaki adreslere de izin veren kapalı kuralda durur.
+
+**1. Uzak bilgisayarda betiği indirin ve okuyun.**
+
+```powershell
+Invoke-WebRequest -UseBasicParsing -Uri https://raw.githubusercontent.com/koray-f/runthere/main/setup-remote.ps1 -OutFile setup-remote.ps1
+notepad .\setup-remote.ps1
+```
+
+**2. Uzak bilgisayarda önce plana bakın, sonra uygulayın.** `-WhatIf` yalnız okur ve planı gösterir.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1 -WhatIf
+```
+
+Ardından PowerShell'i yönetici olarak açın, aynı klasöre geçin ve çalıştırın:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1
+```
+
+Betik planı yeniden gösterir ve bir şeyi değiştirmeden önce sorar. `-Yes` soruyu atlar. Yalnız eksik olanı değiştirir:
+
+- Windows'un isteğe bağlı özelliği olan OpenSSH sunucusunu kurar.
+- SSH bağlantısına (22 numaralı kapı) yerel alt ağdan izin verir. Daha az adrese izin veren bir kurala adres eklemez. Etkin ağ Public (ortak ağ) olarak işaretliyken betik kuralı oluşturur ya da daraltırsa kural o profili de kapsar ve betik bunu yazar.
+- Windows PowerShell'i giriş kabuğu yapar. **Bu ayar o makinedeki bütün SSH girişlerini etkiler.**
+- SSH servisini başlatır ve kendiliğinden açılacak şekilde ayarlar.
+- `-PublicKeyFile` ile açık anahtar verirseniz onu ekler.
+
+SSH'nin parola kabul edip etmediğini değiştirmez. Git ve Node.js kurmaz, eksikse söyler. Sonunda gönderen bilgisayarda yazılacak komutu, uzak bilgisayarın parmak izini ve bir şey değiştirdiyse geri alma komutlarını yazar. Çıkış kodu 0 tamamlandı, 1 hata, 2 onaylanmadı demektir.
+
+**3. Gönderen bilgisayarda betiğin yazdığı komutu çalıştırın.** `ssh` soru sorabileceği için PowerShell ya da `cmd` penceresinde çalıştırın.
+
+```sh
+node ../runthere/runthere.cjs --setup <account>@<address>
+```
+
+Önce planı gösterir ve sorar. SSH anahtarı yoksa üretir, açık anahtarı uzak bilgisayara koyar ve takma adı `~/.ssh/config` dosyasına ekler. Hesap yöneticiyse anahtar o bilgisayardaki bütün yönetici hesaplarına giriş sağlar. Parolayı yalnız `ssh` sorar, araç onu okumaz ve saklamaz. İlk bağlantıda `ssh` bir parmak izi gösterir. Yalnız betiğin yazdığıyla aynıysa devam edin. `--dry-run` hiçbir şeyi değiştirmeden planı gösterir, `--yes` planı sormadan onaylar.
+
+**4. Kurulumu denetleyin.** `--setup` sonunda bu denetimi kendisi çalıştırır. İstediğiniz zaman deponuzun içinde yeniden çalıştırabilirsiniz:
+
+```sh
+node ../runthere/runthere.cjs --doctor
+```
+
+**Parolasız hesap.** Windows böyle bir hesaba parolayla SSH girişi vermez. Önce gönderen bilgisayarda [elle kurulumun 2. adımındaki](#2-ssh-anahtarı) `ssh-keygen` komutuyla `runthere_ed25519` adlı anahtarı üretin. Uzak bilgisayara yalnız `.pub` dosyasını kopyalayın ve betiğe verin:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1 -PublicKeyFile .\runthere_ed25519.pub
+```
+
+Sonra `--setup` komutunu yukarıdaki gibi çalıştırın.
+
 ## Ne zaman işe yarar
 
 - Aynı ağda ikinci bir Windows bilgisayarınız varsa ve ağır kontrollerin orada çalışmasını istiyorsanız.
@@ -40,24 +106,42 @@ node ../runthere/runthere.cjs npx tsc --noEmit
 
 Başlamadan önce [Denenen ve denenmeyen ortamlar](#denenen-ve-denenmeyen-ortamlar) bölümüne bakın.
 
-## Kurulum
+## Elle kurulum
 
 **1. ve 2. adımdaki komutlar bu halleriyle hiçbir bilgisayarda çalıştırılmadı.** 1. adım ve 2. adımın son bloğu yönetici yetkisi ister ve sistem ayarlarını değiştirir. Çalıştırmadan önce okuyun.
 
 ### 1. Uzak bilgisayarda SSH sunucusu
 
-Bilgisayar gereksinimleri zaten karşılıyorsa bu adımı atlayın. Karşılamıyorsa uzak bilgisayarda PowerShell'i yönetici olarak açın. Aşağıdaki komutlar OpenSSH sunucusunu kurar, bağlantıyı yerel alt ağla sınırlar, oturum kabuğunu PowerShell yapar ve sunucuyu başlatır.
+Bilgisayar gereksinimleri zaten karşılıyorsa bu adımı atlayın. Karşılamıyorsa uzak bilgisayarda PowerShell'i yönetici olarak açın. İlk blok OpenSSH sunucusunu kurar ve güvenlik duvarı kuralına bakar. Kural yoksa yalnız yerel alt ağdan bağlantıya izin veren bir kural oluşturur. Var olan kuralı yalnız gösterir.
 
 ```powershell
 $cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*' | Select-Object -First 1
 Add-WindowsCapability -Online -Name $cap.Name
 
-$rule = 'OpenSSH-Server-In-TCP'
-if (-not (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)) {
-  New-NetFirewallRule -Name $rule -DisplayName 'OpenSSH Server (sshd)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow
+$name = 'OpenSSH-Server-In-TCP'
+$rule = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
+if ($rule) {
+  $rule | Format-List Name, Enabled, Direction, Action, Profile
+  $rule | Get-NetFirewallPortFilter | Format-List Protocol, LocalPort
+  $rule | Get-NetFirewallAddressFilter | Format-List RemoteAddress
+} else {
+  New-NetFirewallRule -Name $name -DisplayName 'OpenSSH Server (sshd)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow -Profile Private,Domain -RemoteAddress LocalSubnet
 }
-Set-NetFirewallRule -Name $rule -Enabled True -Profile Any -RemoteAddress LocalSubnet
+```
 
+Yeni kural yalnız özel ve etki alanı ağlarında çalışır. `Get-NetConnectionProfile` etkin ağı `Public` gösteriyorsa SSH bağlantıları engelli kalır. O ağa güveniyorsanız ağı özel olarak işaretleyin: `Set-NetConnectionProfile -InterfaceAlias '<InterfaceAlias>' -NetworkCategory Private`
+
+Blok bir kural gösterdiyse onu kurulum ya da başka biri oluşturmuştur. Devam etmeden önce istediğinizle karşılaştırın:
+
+- Kural `Inbound`, `Allow`, `TCP` ve 22 numaralı kapı olmalı. Değilse başka bir amaçla konmuştur ya da SSH'yi engelliyordur. Nedenini öğrenmeden değiştirmeyin.
+- `RemoteAddress` `Any` ise bilgisayara ulaşabilen her adres bağlanabilir. Şu komut kuralı yerel alt ağa daraltır: `Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -RemoteAddress LocalSubnet`
+- `RemoteAddress` belirli adresler yazıyorsa dokunmayın. `LocalSubnet` listedekinden fazla bilgisayara izin verebilir. Yalnız gönderen bilgisayarın listede olduğuna bakın.
+- `Profile` etkin ağın türünü içermiyorsa (`Get-NetConnectionProfile` gösterir) kural o ağda işe yaramaz. Profil eklemek kuralı genişletir. `Public` profilini yalnız güvendiğiniz bir ağda ekleyin.
+- `Enabled` `False` ise kuralı `Enable-NetFirewallRule -Name OpenSSH-Server-In-TCP` ile açın, ama önce adresleri doğru olsun.
+
+Ardından oturum kabuğunu PowerShell yapın ve sunucuyu başlatın:
+
+```powershell
 if (-not (Test-Path 'HKLM:\SOFTWARE\OpenSSH')) { New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' }
 New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -PropertyType String -Force `
   -Value "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -80,22 +164,38 @@ cat "$HOME/.ssh/runthere_ed25519.pub"
 Ekrana gelen satırı, uzak bilgisayarda giriş yaptığınız hesabın türüne uyan dosyaya ekleyin.
 
 - Standart hesap: `%USERPROFILE%\.ssh\authorized_keys`
-- Yönetici hesabı: `C:\ProgramData\ssh\administrators_authorized_keys`
+- Yönetici hesabı: `C:\ProgramData\ssh\administrators_authorized_keys`. **Bu dosyadaki bir anahtar o bilgisayardaki bütün yönetici hesaplarına giriş sağlar.** Daha dar yetki istiyorsanız standart hesap kullanın.
+
+Aşağıdaki komutlar önce dosyanın son satırı açık kaldıysa onu bitirir. Yoksa yeni anahtar bir öncekine yapışır.
 
 Standart hesap için uzak bilgisayarda o hesapla oturum açıp PowerShell'de şunu çalıştırın:
 
 ```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh"
-Add-Content -Path "$env:USERPROFILE\.ssh\authorized_keys" -Value '<ekrana gelen satır>' -Encoding ascii
+$file = "$env:USERPROFILE\.ssh\authorized_keys"
+New-Item -ItemType Directory -Force (Split-Path $file)
+if ((Test-Path $file) -and (Get-Content -Raw $file) -match '[^\n]\z') { Add-Content -Path $file -Value '' -Encoding ascii }
+Add-Content -Path $file -Value '<ekrana gelen satır>' -Encoding ascii
 ```
 
-Yönetici hesabı için yönetici olarak açılmış PowerShell'de şunu çalıştırın:
+Yönetici hesabı için PowerShell'i yönetici olarak açın. Dosyada zaten anahtar olabilir. Önce anahtarlara, dosyanın sahibine ve izinlerine bakın:
 
 ```powershell
 $file = "$env:ProgramData\ssh\administrators_authorized_keys"
-Add-Content -Path $file -Value '<ekrana gelen satır>' -Encoding ascii
-icacls $file /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'
+if (Test-Path $file) { Get-Content $file; Get-Acl $file | Format-List Owner, AccessToString }
 ```
+
+Devam etmeden önce tanımadığınız her anahtarı silin. Dosyanın sahibi yönetici olmayan bir hesapsa ya da böyle bir hesap dosyaya yazabiliyorsa özellikle dikkat edin: o hesap bir anahtar eklemiş olabilir. Sonra anahtarınızı ekleyin ve izinleri kilitleyin:
+
+```powershell
+$file = "$env:ProgramData\ssh\administrators_authorized_keys"
+if ((Test-Path $file) -and (Get-Content -Raw $file) -match '[^\n]\z') { Add-Content -Path $file -Value '' -Encoding ascii }
+Add-Content -Path $file -Value '<ekrana gelen satır>' -Encoding ascii
+icacls $file /setowner '*S-1-5-32-544'
+icacls $file /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'
+icacls $file
+```
+
+Son komut `NT AUTHORITY\SYSTEM` ve `BUILTIN\Administrators` dışında bir hesabı hâlâ gösteriyorsa (başka dildeki bir Windows'ta bu iki ad çevrilmiş yazar) onu `icacls $file /remove '<hesap>'` ile kaldırın.
 
 ### 3. Gönderen bilgisayarda SSH takma adı
 
@@ -198,6 +298,8 @@ node ../runthere/runthere.cjs --show-output <iş numarası>
 | Seçenek | Anlamı |
 |---|---|
 | `--doctor` | Kurulumun iş göndermeye hazır olup olmadığını yazar. Hiçbir şeyi değiştirmez. |
+| `--setup [<account>@<address>]` | Bu bilgisayarı uzak bilgisayara bağlar: SSH anahtarı, SSH takma adı, kurulum denetimi. Planı gösterir ve yazmadan önce sorar. |
+| `--yes` | `--setup` ile: planı sormadan onaylar. |
 | `--check` | Bağlantıyı ve uzak bilgisayarın durumunu denetler |
 | `--dry-run` | Ne gönderileceğini gösterir |
 | `--sequence` | Birkaç komut satırını sırayla çalıştırır. `--stdin` ya da `--route` ile birlikte kullanılamaz. |
@@ -386,13 +488,14 @@ Uzak betiği çalıştıran testlerin çoğu Windows ister. Bazı testler birka�
 
 Denenen:
 
-- Otomatik testler Node.js 20 ve Windows PowerShell 5.1 bulunan tek bir Windows 10 bilgisayarda çalıştırıldı. Testler `ssh` yerine bir taklit kullanır. Son çalıştırmada 378 test geçti. `--dry-run` çalışırken onu sinyalle durduran iki test Windows'ta atlanır.
+- Otomatik testler Node.js 20 ve Windows PowerShell 5.1 bulunan tek bir Windows 10 bilgisayarda çalıştırıldı. Testler `ssh` yerine bir taklit kullanır. Son çalıştırmada 525 test geçti, 3 test atlandı. Atlananların ikisi `--dry-run` çalışırken onu sinyalle durdurur ve Windows'ta koşmaz. Üçüncüsü yönetici yetkisi olmayan bir oturum ister.
 - Paket gerektirmeyen küçük bir projeyle, Node.js 20 bulunan iki Windows 10 bilgisayar arasında deneme yapıldı. Denenenler: `--doctor`, `--check`, `--dry-run`, ilk kurulum, commit edilmemiş değişiklikler, çıkış kodları, `--sequence`, `--collect`, `--stdin`, `--timeout`, gizli dosya denetimi, `--history` ve `--show-output`.
 
 Denenmeyen:
 
 - Gerçek bir uzak bilgisayarla: paket kurulumu, `origin`'den çekme, aynı anda iki çalıştırma, Ctrl+C ile iptal ve bağlantı kopması
-- Bu dosyadaki kurulum komutları (bu halleriyle hiçbir bilgisayarda çalıştırılmadı) ve kaldırma adımları
+- Bu dosyadaki elle kurulum komutları (bu halleriyle hiçbir bilgisayarda çalıştırılmadı) ve kaldırma adımları
+- Windows 10 ya da 11'de `setup-remote.ps1` ile ilk kurulum ve iki ayrı makine arasında güvenlik duvarı kuralı. Neyin denendiği [Hızlı başlangıç](#hızlı-başlangıç) bölümünde. Betiğin otomatik testleri sistem yerine bir taklit kullanır.
 - Gönderen bilgisayar olarak Linux ya da macOS
 - 20 dışındaki Node.js sürümleri
 - Windows 11 ve Windows Server
@@ -406,7 +509,7 @@ Denenmeyen:
 
 **"no connection" (çıkış kodu 255).** Uzak bilgisayarın açık olduğunu ve `ssh runthere` komutunun bir şey sormadan bağlandığını kontrol edin. Başka bir takma ad kullanıyorsanız `RUNTHERE_HOST` değerine bakın.
 
-**"the ssh login shell of the remote machine is not PowerShell".** `DefaultShell` değerini [Kurulum](#kurulum) bölümündeki gibi ayarlayın.
+**"the ssh login shell of the remote machine is not PowerShell".** `DefaultShell` değerini [Elle kurulum](#elle-kurulum) bölümündeki gibi ayarlayın.
 
 **Dosya adı yüzünden "TRANSFER BLOCKED".** Dosya gerçekten gizliyse `.gitignore` dosyasına ekleyin. Zararsızsa bir kez için `--allow-secret`, kalıcı olarak `allowSecrets` kullanın. Desenin başındaki `/` depo kökü demektir. Git Bash'te onun yerine `./` yazın.
 
