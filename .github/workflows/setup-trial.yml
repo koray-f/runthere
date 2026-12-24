@@ -1,0 +1,48 @@
+# Trial of the first setup on machines that GitHub deletes after each job.
+# Runs only for pushes to the branch "setup-trial". Uses no secrets, publishes nothing and cannot write to the repository.
+name: Setup trial
+
+on:
+  push:
+    branches: [setup-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-trial
+  cancel-in-progress: true
+
+jobs:
+  # Two jobs on purpose: removing the SSH server that an image ships with must not take the account checks down with it.
+  install:
+    name: First installation (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install from nothing, run again, change the login shell
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .github\trial\install.ps1
+
+  accounts:
+    name: Administrator account and typed password (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Connect with a password, by key file and through a pseudo terminal
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .github\trial\accounts.ps1
