@@ -148,9 +148,11 @@ try {
     $before = @(Get-Footprint)
     $run = Invoke-Runthere @('--setup', $Target, '--yes') $wrong
     $done = [regex]::Matches($run.Text, [regex]::Escape($Text.Done)).Count
-    Assert-That ($run.Code -eq 0 -and $done -eq 3 -and (Get-Question) -eq 'none') "exit $($run.Code), $done of 3 steps already done, questions: $(Get-Question)"
+    $named = @('passwordless login', 'ssh configuration' | Where-Object { $run.Text.Contains("$($_): $($Text.Done)") }).Count
+    $open = $run.Text.Contains('will be ')
+    Assert-That ($run.Code -eq 0 -and $done -eq 2 -and $named -eq 2 -and -not $open -and (Get-Question) -eq 'none') "exit $($run.Code), $done steps already done, $named of 2 expected names, open step: $open, questions: $(Get-Question)"
     Assert-Unchanged $before
-    '3 of 3 steps already done, no question'
+    'login and configuration already done, no open step, no question'
   }
 
   Invoke-Check '--doctor finds no error' $noSetup {
