@@ -109,7 +109,7 @@ Sonra `--setup` komutunu yukarıdaki gibi çalıştırın.
 
 ## Ne zaman işe yarar
 
-- Aynı ağda ikinci bir Windows bilgisayarınız var ve ağır kontroller orada çalışsın istiyorsunuz.
+- Ağır testleri ve derlemeleri aynı ağdaki ikinci bir Windows bilgisayarınızda çalıştırmak istiyorsunuz.
 - Değişiklikleri commit ya da push etmeden önce denemek istiyorsunuz.
 - Birkaç Git worktree ile çalışıyorsunuz ve her birini ayrı ayrı denetlemek istiyorsunuz.
 

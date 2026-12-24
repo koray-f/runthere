@@ -109,7 +109,7 @@ Then run `--setup` as above.
 
 ## When it helps
 
-- You have a second Windows computer on the same network and want heavy checks to run there.
+- You want to run heavy tests and builds on a second Windows computer on the same network.
 - You want to check changes before you commit or push them.
 - You work in several Git worktrees and want to check each of them.
 
