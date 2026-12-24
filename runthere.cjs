@@ -4570,9 +4570,10 @@ function buildKeyScript({ base64, line }) {
     "if($a -and @(gi -LiteralPath $f,(Split-Path $f) -Force -ea 0|?{$_.Attributes -band 1024}).Count){throw 'authorized keys path is a link'}",
     '[void][IO.Directory]::CreateDirectory((Split-Path $f))',
     `function Find{[IO.File]::ReadAllLines($f)|?{$_ -notmatch '^\\s*#' -and $_ -cmatch '(^|\\s)ssh-ed25519\\s+${base64.replace(/\+/g, '\\+')}(\\s|$)'}|select -First 1}`,
-    '$b=@();if(Test-Path -LiteralPath $f){$b=[IO.File]::ReadAllBytes($f)}',
+    // Empty append: if the file appeared in the meantime its content is not cut off
+    "if(-not(Test-Path -LiteralPath $f)){[IO.File]::AppendAllText($f,'')}",
+    '$b=[IO.File]::ReadAllBytes($f)',
     "if($b -contains 0){throw 'authorized keys file is not plain text'}",
-    "if(-not(Test-Path -LiteralPath $f)){[IO.File]::WriteAllText($f,'')}",
     // 1024: link · 4096: inheritance off · 2032127: full control
     "$s='S-1-5-32-544','S-1-5-18'",
     'function Cacls{icacls $f @args|Out-Null;if($LASTEXITCODE){throw "icacls exit $LASTEXITCODE"}}',
@@ -4773,15 +4774,34 @@ function backUpConfig(before) {
 }
 
 /**
- * Restores the bytes the configuration had before writing; does not touch the file if it holds anything else than what the tool
- * wrote (possibly only half). @returns {boolean} whether the file is as before
+ * Cuts off the appended tail; if the file no longer ends with those bytes it is not touched. A change the user made elsewhere in the
+ * meantime stays. @returns {boolean}
  */
-function restoreConfig(before, after) {
+function cutTail(added, wasMissing) {
+  try {
+    const now = readSshConfig()
+    if (!now || now.length < added.length || !now.subarray(now.length - added.length).equals(added)) return false
+    const rest = now.length - added.length
+    if (wasMissing && rest === 0 && !fs.lstatSync(SSH_CONFIG).isSymbolicLink()) fs.rmSync(SSH_CONFIG)
+    else fs.truncateSync(SSH_CONFIG, rest)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Returns the configuration to its bytes before the write; if the file is not exactly as the tool wrote it, it is not touched.
+ * isPartial only on a write error: then a
+ * leading part of what was written is the tool's too (otherwise it would bring back a line the user deleted). @returns {boolean}
+ * whether the file is as before
+ */
+function restoreConfig(before, after, isPartial = false) {
   const old = before || Buffer.alloc(0)
   try {
     const now = readSshConfig()
     if (sameBytes(now, before)) return true
-    if (!now || !after.subarray(0, now.length).equals(now)) return false
+    if (!now || !(isPartial ? after.subarray(0, now.length) : after).equals(now)) return false
     if (!before && !fs.lstatSync(SSH_CONFIG).isSymbolicLink()) fs.rmSync(SSH_CONFIG)
     // Shortening works on a full disk too
     else if (now.subarray(0, old.length).equals(old)) fs.truncateSync(SSH_CONFIG, old.length)
@@ -4797,7 +4817,7 @@ function writeConfig(write, before, after, backup) {
   try {
     write()
   } catch (e) {
-    const state = restoreConfig(before, after) ? 'The file is as before' : `The file may be left incomplete${backup ? `; previous content: ${backup}` : ''}`
+    const state = restoreConfig(before, after, true) ? 'The file is as before' : `The file may be left incomplete${backup ? `; previous content: ${backup}` : ''}`
     throw connectStop(`${SHOWN_CONFIG} could not be written (${e.code}). ${state}`)
   }
 }
@@ -4825,7 +4845,7 @@ function appendAlias(before, alias, target) {
   writeConfig(() => fs.appendFileSync(SSH_CONFIG, added, { mode: 0o600 }), before, after, backup)
   const problem = aliasProblem(alias, target)
   if (problem) {
-    const undone = restoreConfig(before, after) ? 'The appended lines were removed again' : `Could not undo, or the file changed in the meantime; delete the section that starts with "${CONNECT_MARKER}" by hand`
+    const undone = cutTail(added, !before) ? 'The appended lines were removed again' : `The appended lines could not be removed, the file may have changed in the meantime; if the section that starts with "${CONNECT_MARKER}" is still there, delete it by hand`
     throw connectStop(`login with the alias "${alias}" failed: ${problem}. ${undone}`, SSH_CONNECT_FAILED)
   }
   console.log(`${SHOWN_CONFIG} updated.`)

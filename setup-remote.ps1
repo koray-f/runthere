@@ -204,7 +204,7 @@ function Get-SetupPlan($State) {
   }
 
   if ($State.OtherRules.Fault) { $warnings += "other rules that open port 22: $($State.OtherRules.Fault)" }
-  if ($State.OtherRules.Names.Count) { $warnings += "another rule opens port 22: $($State.OtherRules.Names -join ' | '). Not changed. The local network limit applies only to the $($c.Rule) rule." }
+  if ($State.OtherRules.Names.Count) { $warnings += "another rule opens port 22: $(Format-RuleName $State.OtherRules.Names). Not changed. The local network limit applies only to the $($c.Rule) rule." }
   if ($State.SshPort -ne $c.Port) { $warnings += "The SSH server is set to port $($State.SshPort). This setup is made for port $($c.Port). The connection may not work." }
   if ($State.Account.Elevated) { $warnings += "Elevating account: $($State.Account.Elevated). Signed-in account: $($State.Account.Full). The setup is for the signed-in account." }
   if ($State.Account.Full -like 'AzureAD\*') { $warnings += 'This is a Microsoft Entra account. The Windows SSH server does not support signing in with it. A local account is needed.' }
@@ -254,7 +254,19 @@ function Get-FirewallOff {
   catch { @{ Names = @(); Fault = Get-ReadFault $_ } }
 }
 
-# Other rules that allow connections to sshd on port 22. Rules of store apps (Package) do not cover sshd.
+# A long list makes the warning unreadable: a repeated name once, at most three names, then the number of the rest.
+function Format-RuleName([string[]]$names) {
+  $shown = @($names | Select-Object -Unique | Select-Object -First 3)
+  $rest = @($names | Where-Object { $_ -notin $shown }).Count
+  $text = $shown -join ' | '
+  if ($rest) { "$text and $rest more rules" } else { $text }
+}
+
+# The other rules that let port 22 reach sshd. A rule bound to an app package (Package, PackageFamilyName) or to another account
+# (Owner) does not cover sshd.
+# sshd runs as SYSTEM (S-1-5-18): a rule of SYSTEM without a package counts. On Server 2025 the package is only in
+# PackageFamilyName, Server 2022
+# does not have that field. Select-Object returns a missing field as empty.
 function Get-OtherSshRule {
   $c = Get-SetupConstant
   $source = @{ PolicyStore = 'ActiveStore'; ErrorAction = 'Stop' }
@@ -268,7 +280,8 @@ function Get-OtherSshRule {
       if (-not $filter.Package -and ($filter.Program -eq 'Any' -or $filter.Program -like '*\sshd.exe')) { $covers[$filter.InstanceID] = $true }
     }
     $names = @(Get-NetFirewallRule @source -Direction Inbound -Enabled True -Action Allow |
-      Where-Object { $_.Name -ne $c.Rule -and $opens[$_.InstanceID] -and $covers[$_.InstanceID] } | ForEach-Object { "$($_.DisplayName)" })
+      Select-Object Name, InstanceID, DisplayName, Owner, PackageFamilyName |
+      Where-Object { $_.Name -ne $c.Rule -and "$($_.Owner)" -in '', $c.SystemSid -and -not $_.PackageFamilyName -and $opens[$_.InstanceID] -and $covers[$_.InstanceID] } | ForEach-Object { "$($_.DisplayName)" })
     @{ Names = $names }
   } catch {
     @{ Names = @(); Fault = Get-ReadFault $_ }
