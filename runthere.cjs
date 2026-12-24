@@ -4552,12 +4552,14 @@ function parsePublicKey(text) {
 }
 
 /**
- * The script that adds the key on the remote machine (Windows PowerShell 5.1, ASCII). The rules are the same as in setup-remote.ps1:
- * how an administrator is detected (sshd reads the
- * key of an administrator account only from the shared file), permissions first and the line after, lines with a prefix. Permissions
- * change only in the shared key file (owner Administrators or
- * SYSTEM, access only for those two); an existing line is never changed. The answer is on stdout: ADDED | ALREADY-PRESENT | PREFIXED
- * (a prefix such as command= at the start of the line) | ERROR <reason>.
+ * The script that adds the key on the remote machine (Windows PowerShell 5.1, ASCII). Same rule as setup-remote.ps1: detecting an
+ * administrator (sshd reads an administrator
+ * account's key only from the shared file), permission first and the line after it, the prefixed line. Permissions change only in
+ * the shared key file (owned by Administrators or
+ * SYSTEM, only these two have access); an existing line is never changed. If the owner of a non-empty shared file is not an
+ * administrator or an account that is not an administrator can write it, the
+ * keys in it are not trusted: it is not touched. Answer on stdout: ADDED | ALREADY-PRESENT | PREFIXED (a prefix such as command= at
+ * the start of the line) | UNTRUSTED <SID …> | ERROR <reason>.
  */
 function buildKeyScript({ base64, line }) {
   return [
@@ -4574,18 +4576,28 @@ function buildKeyScript({ base64, line }) {
     "if(-not(Test-Path -LiteralPath $f)){[IO.File]::AppendAllText($f,'')}",
     '$b=[IO.File]::ReadAllBytes($f)',
     "if($b -contains 0){throw 'authorized keys file is not plain text'}",
-    // 1024: link · 4096: inheritance off · 2032127: full control
+    // 1024: connection · 4096: inheritance off · 2032127: full control · 1342963718 (0x500C0006, same as setup-remote.ps1): write,
+    // append, change permissions or owner, generic write or all
     "$s='S-1-5-32-544','S-1-5-18'",
     'function Cacls{icacls $f @args|Out-Null;if($LASTEXITCODE){throw "icacls exit $LASTEXITCODE"}}',
     'function Acl{$d=New-Object Security.AccessControl.RawSecurityDescriptor (Get-Acl -LiteralPath $f).Sddl;$e=$d.DiscretionaryAcl',
     '$x=@($e|%{$_.SecurityIdentifier.Value}|?{$_ -notin $s}|select -Unique);$o="$($d.Owner)" -in $s',
     "$g=@($e|?{$_.AceType -eq 'AccessAllowed' -and ($_.AccessMask -band 2032127) -eq 2032127}|%{$_.SecurityIdentifier.Value})",
-    '@{Other=$x;Owned=$o;Fit=$o -and -not $x.Count -and ($d.ControlFlags -band 4096) -and $g -contains $s[0] -and $g -contains $s[1]}}',
-    'if($a -and -not($p=Acl).Fit){',
+    '$w=@("$($d.Owner)")+@($e|?{$_.AceType -like \'AccessAllowed*\' -and $_.AccessMask -band 1342963718}|%{$_.SecurityIdentifier.Value})',
+    // With no permission list at all (NULL DACL) everyone has full access
+    "if($null -eq $e){$w+='S-1-1-0'}",
+    '@{Other=$x;Owned=$o;Writers=$w;Fit=$o -and -not $x.Count -and ($d.ControlFlags -band 4096) -and $g -contains $s[0] -and $g -contains $s[1]}}',
+    'if($a){$t=$s+@("$($m.User)")+@(try{Get-LocalGroupMember -SID $s[0] -ea Stop|%{"$($_.SID)"}}catch{})', // test skip allowed: if membership cannot be read the list stays empty and an unknown account counts as a stranger (stricter)
+    '$p=Acl;$u=@($p.Writers|?{$_ -notin $t}|select -Unique);if($u.Count -and $b.Length){Say "UNTRUSTED $u";exit 1}',
+    'if(-not $p.Fit){',
     "if(-not $p.Owned){Cacls /setowner '*S-1-5-32-544'}",
     "Cacls /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'",
     '(Acl).Other|%{Cacls /remove "*$_"}',
     "if(-not(Acl).Fit){throw 'file permissions differ after writing'}}",
+    // The content is read again right before writing: if an empty file a stranger could write was filled before the permissions were
+    // locked, the key is not added
+    '}$b=[IO.File]::ReadAllBytes($f)',
+    "if($u.Count -and $b.Length){throw 'key file changed during setup, review its keys'}",
     "$r='ALREADY-PRESENT';$l=Find",
     "if($l){if($l -cnotmatch '^\\s*ssh-ed25519'){$r='PREFIXED'}}else{",
     '$n=if($b.Length -and $b[-1] -ne 10){"`n"}else{\'\'}',
@@ -4601,11 +4613,11 @@ function buildKeyScript({ base64, line }) {
 const remoteKeyCommand = (key) => `powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(buildKeyScript(key), 'utf16le').toString('base64')}`
 
 /**
- * Answer of the remote script → { state: 'ADDED' | 'ALREADY-PRESENT' | 'PREFIXED' | 'ERROR' | '', reason }. Empty: the script did
- * not run or no answer came.
+ * Answer of the remote script → { state: 'ADDED' | 'ALREADY-PRESENT' | 'PREFIXED' | 'UNTRUSTED' | 'ERROR' | '', reason }. Empty: the
+ * script did not run or no answer came.
  */
 function parseKeyAnswer(stdout) {
-  const [, state = '', reason = ''] = /^(ADDED|ALREADY-PRESENT|PREFIXED|ERROR)(?: (.*?))?\r?$/m.exec(String(stdout || '')) || []
+  const [, state = '', reason = ''] = /^(ADDED|ALREADY-PRESENT|PREFIXED|UNTRUSTED|ERROR)(?: (.*?))?\r?$/m.exec(String(stdout || '')) || []
   return { state, reason: plainText(reason, AUDIT_TEXT_MAX) }
 }
 
@@ -4639,6 +4651,7 @@ function formatConnectPlan({ alias, target, steps, added = [] }) {
   return [
     `Connection plan (alias: ${alias}, target: ${target.user}@${target.address})`,
     ...steps.map(([what, now, next]) => `  ${what}: ${next === null ? 'already done' : `${now} → ${next}`}`),
+    ...(steps.some(([what, , next]) => what === LOGIN_STEP && next !== null) ? [`  ${SHARED_KEY_NOTE}`] : []),
     ...(added.length ? [`  Lines to be appended to ${SHOWN_CONFIG}:`, ...added.map((line) => `    ${line}`)] : []),
   ].join('\n')
 }
@@ -4654,9 +4667,9 @@ const handoverText = () => [
 /** @param {string} program @param {string[]} args */
 const runQuiet = (program, args) => spawnSync(program, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: SHELL_PROBE_LIMIT_S * MS_PER_S, windowsHide: true })
 
-/** The place the alias points to today; null if ssh cannot read its own configuration. */
-function resolveAlias(alias) {
-  const run = runQuiet('ssh', ['-G', alias])
+/** Where the ssh arguments (alias or direct address) point today; null if ssh cannot read its own configuration. */
+function resolveDestination(destination) {
+  const run = runQuiet('ssh', ['-G', ...destination])
   return run.error || run.status !== 0 ? null : parseResolved(run.stdout)
 }
 
@@ -4666,7 +4679,10 @@ function resolveAlias(alias) {
  */
 const FRESH_CONNECTION = ['-o', 'ControlPath=none', '-o', 'ClearAllForwardings=yes', '-o', 'LogLevel=ERROR']
 
-/** Tries a login with the key: asks no question, does not write to known_hosts, does not accept an unknown machine. → loginOutcome */
+/**
+ * Tries the passwordless login (it does not prove with which key: the ssh configuration may offer another one): asks nothing, does
+ * not write to known_hosts, does not accept an unknown host. → loginOutcome
+ */
 function tryLogin(destination) {
   const run = spawnSync('ssh', [...READ_ONLY_KEY_OPTIONS, ...SSH_OPTIONS, ...FRESH_CONNECTION, ...destination, 'exit 0'], {
     encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: SHELL_PROBE_LIMIT_S * MS_PER_S, windowsHide: true,
@@ -4699,6 +4715,23 @@ function readLocalKey() {
   throw connectStop(`${SHOWN_KEY} has a passphrase or cannot be read; the tool uses the key without asking. If the key has a passphrase, first add it to ssh-agent (ssh-add ${SHOWN_KEY}), then run again. The file was not touched`)
 }
 
+/**
+ * The keys in the shared administrator file cannot be trusted: a person looks first. The permission lines are built only from values
+ * that look like a SID (the answer comes from the remote side).
+ */
+function unsafeKeyFileText(reason) {
+  const others = (reason.match(/S-1-\d+(?:-\d+)+/g) || []).filter((sid) => !['S-1-5-32-544', 'S-1-5-18'].includes(sid))
+  return [
+    `the shared administrator key file on the remote machine is not empty, and an account that is not an administrator can change it or owns it (${others.join(', ') || 'notKnown'}). It may contain a key you do not know. The file was not touched, ${SHOWN_CONFIG} did not change.`,
+    "In PowerShell as administrator on the remote machine:",
+    '  1. Open the file and delete the lines you do not know: notepad "$env:ProgramData\\ssh\\administrators_authorized_keys"',
+    '  2. If you know all remaining lines, fix the owner and the permissions:',
+    ...['/setowner "*S-1-5-32-544"', '/inheritance:r /grant "*S-1-5-32-544:F" "*S-1-5-18:F"', ...others.map((sid) => `/remove "*${sid}"`)]
+      .map((args) => `     icacls "$env:ProgramData\\ssh\\administrators_authorized_keys" ${args}`),
+    '  3. Run the same command here again.',
+  ].join('\n')
+}
+
 const PREFIXED_KEY = 'The key is in the remote file with a special option (a prefix such as command= at the start of the line)'
 
 function createLocalKey() {
@@ -4710,8 +4743,8 @@ function createLocalKey() {
 }
 
 /**
- * Puts the public key on the remote machine: ssh uses the terminal and asks for the host key and the password itself. At the end the
- * login with the key is proven. knownName: the name of the machine in known_hosts.
+ * Puts the public key on the remote machine: ssh uses the terminal and asks about the host key and the password itself. At the end
+ * the passwordless login is tried. knownName: the name of the machine in known_hosts.
  */
 function introduceKey(destination, key, knownName) {
   if (!require('node:tty').isatty(0) && !process.env.SSH_ASKPASS) {
@@ -4727,18 +4760,19 @@ function introduceKey(destination, key, knownName) {
   const run = spawnSync('ssh', ['-n', '-o', 'StrictHostKeyChecking=ask', '-o', 'VerifyHostKeyDNS=no', ...SSH_OPTIONS.map((o) => (o === 'BatchMode=yes' ? 'BatchMode=no' : o)),
     '-o', 'ControlMaster=no', ...FRESH_CONNECTION, ...destination, remoteKeyCommand(key)], { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] })
   const { state, reason } = parseKeyAnswer(run.stdout)
+  if (state === 'UNTRUSTED') throw connectStop(unsafeKeyFileText(reason), SSH_CONNECT_FAILED)
   const outcome = tryLogin(destination)
   if (outcome === 'ok') {
-    console.log(state === 'ADDED' ? 'The key was added to the remote machine, login with the key works.' : 'Login with the key works.')
+    console.log(state === 'ADDED' ? 'The key was added to the remote machine, passwordless login works.' : 'Passwordless login works.')
     if (state === 'ERROR') console.error(`runthere: WARNING: the key step reported an error on the remote machine: ${reason}`)
     if (state === 'PREFIXED') console.error(`runthere: WARNING: ${PREFIXED_KEY}. Not changed. Sending runs may not work.`)
     return
   }
   // Carrying the key over by hand does not solve this: ssh refuses the machine
-  if (outcome === 'other-machine') throw connectStop(`login with the key could not be set up: ${LOGIN_TEXT[outcome]}. ${SHOWN_CONFIG} did not change.${oldKeyHint(knownName)}`, SSH_CONNECT_FAILED)
+  if (outcome === 'other-machine') throw connectStop(`passwordless login could not be set up: ${LOGIN_TEXT[outcome]}. ${SHOWN_CONFIG} did not change.${oldKeyHint(knownName)}`, SSH_CONNECT_FAILED)
   const remote = { ERROR: ` Error reported by the remote machine: ${reason}.`, ADDED: ` The key was added to the remote file but login still failed; ${REMOTE_SETUP} has to be run again on the remote machine.`,
     'ALREADY-PRESENT': ` The key is already in the remote file but login fails; ${REMOTE_SETUP} has to be run again on the remote machine.`, PREFIXED: ` ${PREFIXED_KEY}. Not changed; remove the prefix by hand on the remote machine.` }[state] || ''
-  throw connectStop(`login with the key could not be set up: ${LOGIN_TEXT[outcome]}.${remote} ${SHOWN_CONFIG} did not change.\n${handoverText()}`, SSH_CONNECT_FAILED)
+  throw connectStop(`passwordless login could not be set up: ${LOGIN_TEXT[outcome]}.${remote} ${SHOWN_CONFIG} did not change.\n${handoverText()}`, SSH_CONNECT_FAILED)
 }
 
 /** @returns {Buffer | null} null if there is no file */
@@ -4824,7 +4858,7 @@ function writeConfig(write, before, after, backup) {
 
 /** Does the written configuration really lead to the target. → '' or the reason (which other ssh setting overrides it) */
 function aliasProblem(alias, target) {
-  const now = resolveAlias(alias)
+  const now = resolveDestination([alias])
   if (!now) return 'ssh could not read its own configuration'
   const outcome = isSameTarget(now, target) ? tryLogin([alias]) : ''
   if (outcome === 'ok') return ''
@@ -4884,7 +4918,12 @@ function takeConnectLock() {
 }
 
 const KEY_STEP = 'key of this computer'
-const LOGIN_STEP = 'login with the key'
+const LOGIN_STEP = 'passwordless login'
+/**
+ * sshd reads one file for all administrator accounts. The type of the account is not known before the login: it is said as a
+ * condition.
+ */
+const SHARED_KEY_NOTE = 'NOTE: if the account is an administrator on the remote machine, the key is written to the shared administrator file and gives login to ALL administrator accounts on that machine'
 const CONFIG_STEP = 'ssh configuration'
 const keyStep = (key) => [KEY_STEP, 'missing', key ? null : `${SHOWN_KEY} will be created (without a passphrase)`]
 const loginStep = (isDone) => [LOGIN_STEP, 'missing', isDone ? null : 'the public key will be put on the remote machine; ssh may ask about the host key and the password']
@@ -4893,8 +4932,16 @@ const oldKeyHint = (knownName) => ` If you are sure that the machine was reinsta
 
 /** No alias yet: key, remote login, then the configuration. */
 function planNew({ alias, target, before }) {
-  const key = readLocalKey()
   const destination = directDestination(alias, target)
+  const seen = resolveDestination(destination)
+  if (seen && !sameName(seen.address, target.address)) {
+    // The command is suggested only if it will work: an IPv6 address cannot be a target, and a "%h" pattern would redirect the new
+    // address too
+    const isUsable = HOST_NAME_RE.test(seen.address) && sameName(resolveDestination(directDestination(alias, { ...target, address: seen.address }))?.address || '', seen.address)
+    const advice = isUsable ? `If that is the target, give that address: --setup ${target.user}@${seen.address}. If not, fix that HostName line in the ssh configuration` : 'fix that HostName line in the ssh configuration, then run again'
+    throw connectStop(`a section in the ssh configuration redirects the target ${target.address} to the address ${seen.address} (HostName); the key would go there. Nothing changed. ${advice}`, USAGE_EXIT_CODE)
+  }
+  const key = readLocalKey()
   const outcome = key ? tryLogin(destination) : ''
   if (outcome === 'unreachable') throw connectionStop(outcome, '')
   if (outcome === 'other-machine') throw connectionStop(outcome, oldKeyHint(alias))
@@ -4914,12 +4961,16 @@ function planNew({ alias, target, before }) {
 /** The alias already points to the target: the configuration is not touched, only the key is completed if it is missing. */
 function planSame({ alias, resolved, before }) {
   // The address search is the same as the one of --doctor: a computer name that does not resolve is found here too
-  const destination = [...hostOptions(), alias]
-  const target = { user: resolved.user, address: resolved.address }
+  const options = hostOptions()
+  const destination = [...options, alias]
+  // Match or an environment variable can override the address in the configuration: the plan shows the address that is really
+  // connected to
+  const target = { user: resolved.user, address: options.length ? options[1].slice('HostName='.length) : resolved.address }
+  const knownName = resolved.keyAlias || target.address
   const outcome = tryLogin(destination)
-  if (outcome === 'ok') return { target, steps: [keyStep(true), loginStep(true), [CONFIG_STEP, '', null]], apply: null }
+  if (outcome === 'ok') return { target, steps: [loginStep(true), [CONFIG_STEP, '', null]], apply: null }
   if (outcome === 'unreachable') throw connectionStop(outcome, ' If the address of the machine changed, run with the new address: --setup <account>@<new address>')
-  if (outcome === 'other-machine') throw connectionStop(outcome, oldKeyHint(resolved.keyAlias || resolved.address))
+  if (outcome === 'other-machine') throw connectionStop(outcome, oldKeyHint(knownName))
   const samePath = (file) => path.resolve(file.replace(/^~(?=[\\/])/, () => os.homedir())).toLowerCase() === path.resolve(KEY_FILE).toLowerCase()
   if (!resolved.identityFiles.some(samePath)) {
     const line = before ? findAliasBlock(before.toString('latin1'), alias)?.line : undefined
@@ -4927,7 +4978,7 @@ function planSame({ alias, resolved, before }) {
       + `To use the key of the tool, add this line to the section ${line ? `in ${SHOWN_CONFIG} line ${line}` : 'in the ssh configuration'}: IdentityFile ${SHOWN_KEY}`, USAGE_EXIT_CODE)
   }
   const key = readLocalKey()
-  return { target, steps: [keyStep(key), loginStep(false), [CONFIG_STEP, '', null]], apply: () => introduceKey(destination, key || createLocalKey(), resolved.keyAlias || resolved.address) }
+  return { target, steps: [keyStep(key), loginStep(false), [CONFIG_STEP, '', null]], apply: () => introduceKey(destination, key || createLocalKey(), knownName) }
 }
 
 /** Where the line to change by hand is, and its new form. */
@@ -4949,7 +5000,7 @@ function planAddress({ alias, target, resolved, before }) {
   if (outcome !== 'ok') throw connectionStop(outcome, ` If you are sure it is the same machine, change the address by hand: ${byHand}`)
   return {
     target,
-    steps: [keyStep(true), loginStep(true), [CONFIG_STEP, `HostName ${resolved.address}`, `HostName ${target.address} (${SHOWN_CONFIG} line ${hostNameLine}), a backup is made first`]],
+    steps: [loginStep(true), [CONFIG_STEP, `HostName ${resolved.address}`, `HostName ${target.address} (${SHOWN_CONFIG} line ${hostNameLine}), a backup is made first`]],
     apply: () => updateAddress(before, hostNameLine, alias, target),
   }
 }
@@ -4974,7 +5025,7 @@ function runConnect({ target, yes, preview }, cwd) {
   readOnlyRun = true
   hostKeyOptions = READ_ONLY_KEY_OPTIONS
   const before = readSshConfig()
-  const resolved = resolveAlias(alias)
+  const resolved = resolveDestination([alias])
   if (!resolved) throw connectStop(`ssh could not read its own configuration; nothing changed. This command shows why: ssh -G ${alias}`)
   const state = aliasState(sshAliasDefined(readTextFile(SSH_CONFIG), alias.toLowerCase()) || !sameName(resolved.address, alias), resolved, target)
   if (state === 'account') {
@@ -6033,5 +6084,5 @@ module.exports = {
   devServerReason, isStrictComputer, withGitRetry, routeRun, linkDependencies, INPUT_FILE, projectFolder,
   parseSshHostname, parseSshPort, isSameMachine, locateHost, scanCandidates, pickAddress, remoteSubDir, inputPathFrom, resultPaths, entryParts, unpackResults, resultsDir, BASE_MARK, pickHost, hostName, DEFAULT_HOST,
   AUDIT_IDS, formatAudit, auditExitCode, buildAuditScript, readAuditAnswer, clockSkewSeconds, nodeFinding, loginShell, AUDIT_READER, repoFinding,
-  parseTarget, checkedAlias, parseResolved, aliasState, findAliasBlock, aliasBlock, blockBytes, replaceHostName, parsePublicKey, buildKeyScript, remoteKeyCommand, parseKeyAnswer, loginOutcome, isYes, formatConnectPlan, CONNECT_MARKER,
+  parseTarget, checkedAlias, parseResolved, aliasState, findAliasBlock, aliasBlock, blockBytes, replaceHostName, parsePublicKey, buildKeyScript, unsafeKeyFileText, remoteKeyCommand, parseKeyAnswer, loginOutcome, isYes, formatConnectPlan, CONNECT_MARKER,
 }

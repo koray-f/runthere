@@ -85,10 +85,24 @@ function Get-AclFault([string]$Sddl) {
   $full = 0x1F01FF
   $strangers = @($entries | ForEach-Object { $_.SecurityIdentifier.Value } | Where-Object { $_ -notin $c.AdminsSid, $c.SystemSid } | Select-Object -Unique)
   $granted = @($entries | Where-Object { $_.AceType -eq 'AccessAllowed' -and ($_.AccessMask -band $full) -eq $full } | ForEach-Object { $_.SecurityIdentifier.Value })
+  # Right to write: write data, append, change permissions or owner, generic write or all. Write, Modify and FullControl include
+  # these.
+  $write = 0x500C0006
+  $writers = @($entries | Where-Object { $_.AceType -like 'AccessAllowed*' -and ($_.AccessMask -band $write) -and $_.SecurityIdentifier.Value -in $strangers } | ForEach-Object { $_.SecurityIdentifier.Value })
+  # With no permission list at all (NULL DACL) everyone has full access. An empty list is different: it gives nobody a right.
+  if ($null -eq $acl.DiscretionaryAcl) { $writers += 'S-1-1-0' }
   $owner = "$($acl.Owner)"
   $isOwned = $owner -in $c.AdminsSid, $c.SystemSid
   $isFit = $isProtected -and $isOwned -and -not $strangers.Count -and $granted -contains $c.AdminsSid -and $granted -contains $c.SystemSid
-  @{ IsFit = $isFit; Strangers = $strangers; Owner = $owner; IsOwned = $isOwned }
+  @{ IsFit = $isFit; Strangers = $strangers; Writers = $writers; Owner = $owner; IsOwned = $isOwned }
+}
+
+# Why the setup stops for a key file that others can write. The commands are only printed: a person looks into the file first.
+function Get-DistrustText([string]$File, [string[]]$Sids) {
+  $c = Get-SetupConstant
+  $path = ConvertTo-Literal $File
+  $commands = @("icacls $path /setowner '*$($c.AdminsSid)'", "icacls $path /inheritance:r /grant '*$($c.AdminsSid):F' /grant '*$($c.SystemSid):F'") + @($Sids | ForEach-Object { "icacls $path /remove '*$_'" })
+  "$File can be written by an account that is not an administrator, or such an account owns it: $($Sids -join ', '). The keys in it may have been put there by someone else. The file is not touched, so the setup stops. Check every key in the file and delete the ones you do not know. Then in PowerShell as administrator: $($commands -join '; '). Then run again."
 }
 
 # PC\name -> name ; DOMAIN\name stays as it is.
@@ -136,16 +150,26 @@ function Get-FirewallPlan($Rule, [string]$Network, [bool]$WasThere) {
   $target = "$($Rule.Direction) $($Rule.Protocol) $($Rule.Port)"
   if ($target -ne "Inbound TCP $($c.Port)") {
     $stop = "The firewall rule named $($c.Rule) is not the expected rule: $target (expected: Inbound TCP $($c.Port)). It is not changed, so the setup stops. Fix or delete the rule (Remove-NetFirewallRule -Name $($c.Rule)), then run again."
-    return @{ Kind = 'foreign'; Now = "$now; $target"; Next = ''; Warnings = @($stop); Stop = $stop }
+    return @{ Kind = 'foreign'; Now = "$now; $target"; Next = ''; Warnings = @(); Stop = $stop }
   }
   if ($Rule.Action -ne 'Allow') {
-    return @{ Kind = 'blocked'; Now = "$now; $($Rule.Action)"; Next = ''; Warnings = @('The firewall rule BLOCKS the connection. It may be there on purpose and is not changed. The connection will not work.') }
+    $stop = "The firewall rule named $($c.Rule) BLOCKS the connection. It may be there on purpose; it is not changed, so the setup stops. If you want the connection, delete the rule (Remove-NetFirewallRule -Name $($c.Rule)), then run again."
+    return @{ Kind = 'blocked'; Now = "$now; $($Rule.Action)"; Next = ''; Warnings = @(); Stop = $stop }
   }
-  if (@($Rule.Address | Where-Object { Test-WideAddress $_ }).Count -or -not $Rule.Address.Count) {
+  $custom = @($Rule.Address | Where-Object { $_ -notlike 'LocalSubnet*' })
+  $isWide = -not $Rule.Address.Count -or [bool]@($Rule.Address | Where-Object { Test-WideAddress $_ }).Count
+  if (-not $Rule.Enabled -and ($custom.Count -or -not $Rule.Address.Count)) {
+    # For a rule open to every address turning it on is not suggested: the next run would narrow it anyway, and until then the port
+    # would stay open.
+    $advice = "If the local network is enough, narrow the rule (Set-NetFirewallRule -Name $($c.Rule) -RemoteAddress LocalSubnet), then run again: the script opens the rule to the local subnet only."
+    if (-not $isWide) { $advice = "If these addresses are right, turn the rule on (Set-NetFirewallRule -Name $($c.Rule) -Enabled True), otherwise delete it (Remove-NetFirewallRule -Name $($c.Rule)), then run again." }
+    $stop = "The firewall rule named $($c.Rule) is off and also allows addresses outside the local network: $($Rule.Address -join ', '). It is not turned on automatically, so the setup stops. $advice"
+    return @{ Kind = 'closed'; Now = $now; Next = ''; Warnings = @(); Stop = $stop }
+  }
+  if ($isWide) {
     if ($Network -eq 'Public') { $warnings += $publicWarning }
     return @{ Kind = 'narrow'; Profiles = $profiles; Now = $now; Next = $next; Warnings = $warnings }
   }
-  $custom = @($Rule.Address | Where-Object { $_ -notlike 'LocalSubnet*' })
   if ($custom.Count) { $warnings += "The firewall rule is limited to these addresses: $($custom -join ', '). Not changed. The address of the sending computer must be in the list." }
   if ($covers -and (ConvertTo-ProfileList $Rule.Profiles).Split(',') -notcontains $covers) {
     $warnings += "The firewall rule does not apply to the active network ($covers) and is not widened. If you trust this network: Set-NetFirewallRule -Name $($c.Rule) -Profile $($Rule.Profiles),$covers"
@@ -164,12 +188,14 @@ function Get-SetupPlan($State) {
   $c = Get-SetupConstant
   $steps = @()
   $warnings = @()
+  $stops = @()
   $service = $State.Service
 
   $steps += New-Step 'install' 'SSH server' $(if ($service.Exists) { 'installed' } else { 'not installed' }) 'is installed from the package that comes with Windows (may take a few minutes)' (-not $service.Exists)
 
   $firewall = Get-FirewallPlan $State.Rule $State.Network $State.Rule.Exists
-  $isLeft = $firewall.Kind -in 'blocked', 'foreign'
+  $isLeft = [bool]$firewall.Stop
+  if ($isLeft) { $stops += $firewall.Stop }
   $steps += New-Step 'firewall' 'Firewall rule' $firewall.Now $firewall.Next ($firewall.Kind -ne 'none' -and -not $isLeft) $isLeft
   $warnings += $firewall.Warnings
   if ($firewall.Kind -eq 'narrow' -and $State.Connections -ne 0) {
@@ -187,9 +213,17 @@ function Get-SetupPlan($State) {
     $now = if (-not $key.Readable) { $key.Fault } else { "$($key.File): $($key.Count) key(s), this key is $(if ($isAdded) { 'PRESENT' } else { 'not found' })" }
     if ($key.Readable -and -not $key.AclFit) { $now += ', permissions must be fixed' }
     $next = @(if (-not $isAdded) { 'one line is added' }; if ($key.IsAdminFile -and -not $key.AclFit) { 'only SYSTEM and Administrators can access the file' }) -join ', '
-    $steps += New-Step 'key' 'Key of the sending computer' $now $next (-not $key.Readable -or -not $isAdded -or -not $key.AclFit)
+    $isDistrusted = [bool]$key.Distrusted.Count
+    if ($isDistrusted) { $stops += Get-DistrustText $key.File $key.Distrusted }
+    $steps += New-Step 'key' 'Key of the sending computer' $now $next (-not $isDistrusted -and (-not $key.Readable -or -not $isAdded -or -not $key.AclFit)) $isDistrusted
     if ($key.Match -eq 'prefixed') { $warnings += "This key is in $($key.File) with special options (a prefix at the start of the line). Not changed. Sending runs may not work." }
     if ($null -eq $State.Account.IsAdmin) { $warnings += "Could not read whether the account is an administrator. The key is added only to the account's own file: $($key.File)" }
+  }
+
+  if ($State.Account.Fault) {
+    $fault = "The signed-in account could not be determined ($($State.Account.Fault)). Account running the script: $($State.Account.Full)."
+    if ($State.Key.Line) { $stops += "$fault The key could go to the wrong account, so the setup stops. Run again without the key option." }
+    else { $warnings += "$fault Check the account name in the command at the end." }
   }
 
   $isReady = $service.Running -and $service.StartType -eq 'Automatic'
@@ -210,7 +244,8 @@ function Get-SetupPlan($State) {
   if ($State.Account.Full -like 'AzureAD\*') { $warnings += 'This is a Microsoft Entra account. The Windows SSH server does not support signing in with it. A local account is needed.' }
   $power = if ($State.Account.IsAdmin) { 'as administrator' } else { 'with the rights of this account' }
   $warnings += "Every added key runs commands on this computer $power. SSH password login stays on."
-  @{ Steps = $steps; Warnings = $warnings; Stop = $firewall.Stop }
+  if ($State.Account.IsAdmin) { $warnings += 'The administrator key file is shared: an added key gives login to ALL administrator accounts on this computer.' }
+  @{ Steps = $steps; Warnings = $stops + $warnings; Stop = $stops | Select-Object -First 1 }
 }
 
 # ---------- Parts that read the state (they write nothing) ----------
@@ -329,20 +364,23 @@ function Get-TargetAccount {
   $me = [Security.Principal.WindowsIdentity]::GetCurrent()
   $mySid = $me.User.Value
   $sid = $mySid
+  $fault = ''
   try {
     $session = (Get-Process -Id $PID).SessionId
     $desktop = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$session" | Sort-Object CreationDate | Select-Object -First 1
     if ($desktop) {
       $owner = (Invoke-CimMethod -InputObject $desktop -MethodName GetOwnerSid).Sid
-      if ($owner) { $sid = $owner }
+      if (-not $owner) { throw 'the owner of the desktop came back empty' }
+      $sid = $owner
     }
-  } catch { $null = $_ }
+  } catch { $fault = Get-ReadFault $_ }
   $full = if ($sid -eq $mySid) { $me.Name } else { (New-Object Security.Principal.SecurityIdentifier $sid).Translate([Security.Principal.NTAccount]).Value }
   $folder = if ($sid -eq $mySid) { $env:USERPROFILE } else { (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath }
   @{
     Sid = $sid; Full = $full; Name = ConvertTo-SshAccount $full $env:COMPUTERNAME; Home = $folder
     IsAdmin  = if ($sid -eq $mySid -and (Test-Administrator)) { $true } else { Test-AdminMember $sid }
     Elevated = if ($sid -eq $mySid) { '' } else { $me.Name }
+    Fault    = $fault
   }
 }
 
@@ -351,7 +389,7 @@ function Get-KeyFileState([string]$KeyLine, $Account) {
   if (-not $KeyLine) { return @{ Line = '' } }
   $isAdminFile = $Account.IsAdmin -eq $true
   $file = if ($isAdminFile) { Join-Path (Get-SetupConstant).SshDir 'administrators_authorized_keys' } else { Join-Path $Account.Home '.ssh\authorized_keys' }
-  $out = @{ Line = $KeyLine; File = $file; IsAdminFile = $isAdminFile; Readable = $true; Exists = $false; Count = 0; Match = 'not found'; AclFit = $true; Sddl = '' }
+  $out = @{ Line = $KeyLine; File = $file; IsAdminFile = $isAdminFile; Readable = $true; Exists = $false; Count = 0; Match = 'not found'; AclFit = $true; Sddl = ''; Distrusted = @() }
   try {
     $lines = @(Get-Content -LiteralPath $file -ErrorAction Stop)
     $out.Exists = $true
@@ -359,7 +397,12 @@ function Get-KeyFileState([string]$KeyLine, $Account) {
     $out.Match = Find-KeyLine $lines $KeyLine
     if ($isAdminFile) {
       $out.Sddl = (Get-Acl -LiteralPath $file -ErrorAction Stop).Sddl
-      $out.AclFit = (Get-AclFault $out.Sddl).IsFit
+      $fault = Get-AclFault $out.Sddl
+      $out.AclFit = $fault.IsFit
+      # The own right of an administrator member is not a problem: it is usual in a file created by hand. If membership cannot be
+      # read it counts as a stranger.
+      $suspects = @($fault.Writers; if (-not $fault.IsOwned) { $fault.Owner }) | Select-Object -Unique
+      if ($lines.Count) { $out.Distrusted = @($suspects | Where-Object { $_ -ne $Account.Sid -and -not (Test-AdminMember $_) }) }
     }
   } catch [Management.Automation.ItemNotFoundException] {
     $null = $_
@@ -392,10 +435,10 @@ function Get-NetworkCategory($Interface) {
   } catch { '' }
 }
 
+# Only looks: the program that is found is not run in the elevated session.
 function Find-Tool([string]$Command) {
-  $cmd = Get-Command $Command -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*WindowsApps*' } | Select-Object -First 1
-  if (-not $cmd) { return 'not found' }
-  try { return ((& $cmd.Source --version 2>&1) | Select-Object -First 1).ToString().Trim() } catch { return 'present' }
+  $found = @(Get-Command $Command -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*WindowsApps*' })
+  if ($found.Count) { 'present' } else { 'not found' }
 }
 
 function Get-SetupState([string]$KeyLine) {
@@ -504,13 +547,16 @@ function Set-AdminFileAccess([string]$File) {
 
 function Add-KeyLine($State, $Run) {
   $c = Get-SetupConstant
-  $key = $State.Key
-  $file = $key.File
+  $file = $State.Key.File
   $dir = Split-Path $file
   $path = ConvertTo-Literal $file
-  if (-not $key.Readable) { throw "The key file could not be read and was left untouched. $($key.Fault)" }
   Assert-RealPath $dir
   Assert-RealPath $file
+  # The approval and the package installation can take minutes: the file may have been created or changed after the plan. The
+  # decision is made again right before writing.
+  $key = Get-KeyFileState $State.Key.Line $State.Account
+  if (-not $key.Readable) { throw "The key file could not be read and was left untouched. $($key.Fault)" }
+  if ($key.Distrusted.Count) { throw (Get-DistrustText $file $key.Distrusted) }
   if (-not (Test-Path -LiteralPath $dir)) {
     New-Item -ItemType Directory -Path $dir | Out-Null
     # The folder permissions Microsoft gives: SYSTEM and Administrators full control, signed-in users read. Inherited permissions
@@ -520,7 +566,8 @@ function Add-KeyLine($State, $Run) {
   }
   if (-not (Test-Path -LiteralPath $file)) {
     New-Item -ItemType File -Path $file | Out-Null
-    $Run.Undo.Add("Remove-Item -LiteralPath $path")
+    # Undo runs in reverse order: first the own line is deleted, the file is removed only if it is then empty.
+    $Run.Undo.Add("if ((Get-Item -LiteralPath $path).Length -eq 0) { Remove-Item -LiteralPath $path }")
     if (-not $key.IsAdminFile) { Invoke-Icacls $file @('/setowner', "*$($State.Account.Sid)") }
   }
   # Permissions first: the key is not put into a file that others can write to.
@@ -537,10 +584,7 @@ function Add-KeyLine($State, $Run) {
   if ($bytes.Length -ge 2 -and ($bytes[0] + $bytes[1]) -eq 0x1FD) { throw "$file is written as UTF-16 and the SSH server cannot read it. Save the file as plain text (ANSI). Left untouched." }
   $break = if ($bytes.Length -and $bytes[-1] -ne 10) { "`r`n" } else { '' }
   Add-Content -LiteralPath $file -Value ($break + $key.Line) -Encoding Ascii
-  if ($key.Exists) {
-    $blob = ConvertTo-Literal "*$($key.Line.Split(' ')[1])*"
-    $Run.Undo.Add("Set-Content -LiteralPath $path -Value @(Get-Content -LiteralPath $path | Where-Object { `$_ -notlike $blob })")
-  }
+  $Run.Undo.Add("Set-Content -LiteralPath $path -Value @(Get-Content -LiteralPath $path | Where-Object { `$_ -cne $(ConvertTo-Literal $key.Line) })")
   if ((Find-KeyLine @(Get-Content -LiteralPath $file) $key.Line) -ne 'present') { throw "The key was written but could not be read back: $file" }
 }
 
