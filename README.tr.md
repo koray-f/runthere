@@ -561,7 +561,7 @@ Uzak bilgisayarda çalışacak betiği sınayan testlerin çoğu Windows gerekti
 
 Aşağıdaki denemeler yapıldı.
 
-- Otomatik testler, Node.js 20 ve Windows PowerShell 5.1 kurulu tek bir Windows 10 bilgisayarda çalıştırıldı. Testlerde `ssh` yerine onun davranışını taklit eden bir program kullanılır. Son çalıştırmada 529 test geçti, 3 test atlandı. Atlanan testlerden ikisi `--dry-run` çalışırken bir sinyal göndererek işlemi durdurur. Bu iki test Windows'ta çalışmaz. Üçüncü test ise yönetici yetkisi olmayan bir oturum gerektirir.
+- Otomatik testler, Node.js 20 ve Windows PowerShell 5.1 kurulu tek bir Windows 10 bilgisayarda çalıştırıldı. Testlerde `ssh` yerine onun davranışını taklit eden bir program kullanılır. Son çalıştırmada 528 test geçti, 3 test atlandı. Atlanan testlerden ikisi `--dry-run` çalışırken bir sinyal göndererek işlemi durdurur. Bu iki test Windows'ta çalışmaz. Üçüncü test ise yönetici yetkisi olmayan bir oturum gerektirir.
 - Node.js 20 kurulu iki Windows 10 bilgisayar arasında, paket gerektirmeyen küçük bir projeyle deneme yapıldı. Bu denemede `--doctor`, `--check`, `--dry-run`, ilk kurulum, commit edilmemiş değişiklikler, çıkış kodları, `--sequence`, `--collect`, `--stdin`, `--timeout`, gizli dosya denetimi, `--history` ve `--show-output` sınandı.
 - 27 Aralık 2026'da aynı iki bilgisayar arasında, tek npm paketi kullanan küçük bir örnek projeyle ikinci bir deneme yapıldı. Her durum en az 3 kez çalıştırıldı.
   - Paket kurulumu: paket ilk işte kuruldu, değişiklik yapılmayan sonraki işlerde yeniden kurulmadı.
