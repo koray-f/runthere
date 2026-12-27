@@ -8,7 +8,7 @@
 
 Araç tek bir Node.js dosyasından oluşur. Başka bir paket kurmanız gerekmez.
 
-**Durum:** otomatik testler geçti. İki Windows 10 bilgisayar arasında yapılan kısa deneme de başarılı oldu. Araç henüz başka ortamlarda kullanılmadı. Ayrıntıları [Denenen ve denenmeyen ortamlar](#denenen-ve-denenmeyen-ortamlar) bölümünde bulabilirsiniz.
+**Durum:** otomatik testler geçti. İki Windows 10 bilgisayar arasında yapılan iki kısa deneme de başarılı oldu. Araç henüz başka ortamlarda kullanılmadı. Ayrıntıları [Denenen ve denenmeyen ortamlar](#denenen-ve-denenmeyen-ortamlar) bölümünde bulabilirsiniz.
 
 ```sh
 node ../runthere/runthere.cjs npx tsc --noEmit
@@ -386,7 +386,7 @@ Komutunuzun çıkış kodu değişmeden size iletilir. `runthere` kendi işlemle
 | 121 | Süre sınırı aşıldığı için iş durduruldu. |
 | 122 | İşin sonucu bilinmiyor. Bağlantı koptuğunda iş başlamıştı ya da başlamış olabilir. Yeniden çalıştırmadan önce `--history` ile kontrol edin. |
 | 125 | Aktarım ya da hazırlık başarısız oldu, gizli dosya denetimi veya boyut sınırı gönderimi engelledi ya da `--doctor` bir hata buldu. |
-| 130 | İş Ctrl+C ile iptal edildi. |
+| 130 | İş Ctrl+C ile iptal edildi. İlk saniyelerde, iş daha başlamadan basarsanız Windows `runthere` programını kendi koduyla (-1073741510) kapatabilir. Bu durumda uzak bilgisayarda hiçbir şey çalışmaz. |
 | 255 | Bağlantı kurulamadı. |
 
 Kendi komutunuz da bu kodlardan birini döndürebilir. Kodun nereden geldiğini anlamak için ekrandaki iletilere ve `--history` çıktısına bakabilirsiniz.
@@ -561,12 +561,18 @@ Uzak bilgisayarda çalışacak betiği sınayan testlerin çoğu Windows gerekti
 
 Aşağıdaki denemeler yapıldı.
 
-- Otomatik testler, Node.js 20 ve Windows PowerShell 5.1 kurulu tek bir Windows 10 bilgisayarda çalıştırıldı. Testlerde `ssh` yerine onun davranışını taklit eden bir program kullanılır. Son çalıştırmada 525 test geçti, 3 test atlandı. Atlanan testlerden ikisi `--dry-run` çalışırken bir sinyal göndererek işlemi durdurur. Bu iki test Windows'ta çalışmaz. Üçüncü test ise yönetici yetkisi olmayan bir oturum gerektirir.
+- Otomatik testler, Node.js 20 ve Windows PowerShell 5.1 kurulu tek bir Windows 10 bilgisayarda çalıştırıldı. Testlerde `ssh` yerine onun davranışını taklit eden bir program kullanılır. Son çalıştırmada 528 test geçti, 3 test atlandı. Atlanan testlerden ikisi `--dry-run` çalışırken bir sinyal göndererek işlemi durdurur. Bu iki test Windows'ta çalışmaz. Üçüncü test ise yönetici yetkisi olmayan bir oturum gerektirir.
 - Node.js 20 kurulu iki Windows 10 bilgisayar arasında, paket gerektirmeyen küçük bir projeyle deneme yapıldı. Bu denemede `--doctor`, `--check`, `--dry-run`, ilk kurulum, commit edilmemiş değişiklikler, çıkış kodları, `--sequence`, `--collect`, `--stdin`, `--timeout`, gizli dosya denetimi, `--history` ve `--show-output` sınandı.
+- 27 Aralık 2026'da aynı iki bilgisayar arasında, tek npm paketi kullanan küçük bir örnek projeyle ikinci bir deneme yapıldı. Her durum en az 3 kez çalıştırıldı.
+  - Paket kurulumu: paket ilk işte kuruldu, değişiklik yapılmayan sonraki işlerde yeniden kurulmadı.
+  - İki ayrı daldan ve aynı klasörden aynı anda iki iş çalıştırma.
+  - Sözde terminalde Ctrl+C ile iptal. Uzak bilgisayarda işe ait süreç kalmadı.
+  - Bağlantının kopması. Bunun için gönderen bilgisayardaki `ssh` süreci kapatıldı. `runthere` 122 koduyla döndü, iş `--grace` süresi dolunca durdu ve sonraki iş sorunsuz çalıştı.
 
 Aşağıdakiler denenmedi.
 
-- Gerçek bir uzak bilgisayarda paket kurulumu, `origin` adresinden commit çekme, aynı anda iki iş çalıştırma, Ctrl+C ile iptal ve bağlantının kopması
+- Gerçek bir uzak bilgisayarda `origin` adresinden commit çekme
+- Bağlantının ağ yüzünden kopması (kablo, Wi-Fi, uyku modu)
 - Bu dosyadaki elle kurulum komutları ve kaldırma adımları. Elle kurulum komutları bu haliyle hiçbir bilgisayarda çalıştırılmadı.
 - Windows 10 ya da 11'de `setup-remote.ps1` ile ilk kurulum ve iki ayrı bilgisayar arasında güvenlik duvarı kuralı. Yapılan denemeleri [Hızlı başlangıç](#hızlı-başlangıç) bölümünde bulabilirsiniz. Betiğin otomatik testlerinde gerçek sistemin davranışı taklit edilir.
 - Gönderen bilgisayarda Linux ya da macOS kullanımı

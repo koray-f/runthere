@@ -1,0 +1,93 @@
+# Checks for every change: unit tests, first setup, and real runs through SSH on machines that GitHub deletes after each job.
+# Uses no secrets, publishes nothing and cannot write to the repository.
+# Each machine is both sides at once, so these jobs do not show how runthere behaves between two computers.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (Node ${{ matrix.node }})
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      # package.json names exact versions; install scripts of packages do not run
+      - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+      - run: npm test
+
+  # Two setup jobs on purpose: one leaves the accounts of the image alone, the other one replaces keys and adds accounts.
+  install:
+    name: First installation (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install from nothing, run again, change the login shell
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .github\trial\install.ps1
+
+  accounts:
+    name: Administrator account and typed password (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Connect with a password, by key file and through a pseudo terminal; one run
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .github\trial\accounts.ps1
+
+  runs:
+    name: Packages, two runs at once, Ctrl+C, lost connection (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Connect the machine to itself
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .github\trial\connect.ps1
+      - name: Packages, two runs at once, Ctrl+C, lost connection
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .github\trial\runs.ps1 -Parts packages,parallel,cancel,drop -Rounds 1
+      # Apart from the step above: transfers that are cut off on purpose leave files, and that step checks that none are left.
+      - name: Ctrl+C and a lost connection at many moments
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .github\trial\runs.ps1 -Parts cancel-any,drop-any -Rounds 1

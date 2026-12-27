@@ -8,7 +8,7 @@ It sends your Git working tree as it is now, including changes you have not comm
 
 The whole tool is a single Node.js file with no dependencies.
 
-**Status:** the automated tests passed, and a short trial between two Windows 10 computers also worked. The tool has not been used in other setups yet, see [Tested and untested environments](#tested-and-untested-environments).
+**Status:** the automated tests passed, and so did two short trials between two Windows 10 computers. The tool has not been used in other setups yet, see [Tested and untested environments](#tested-and-untested-environments).
 
 ```sh
 node ../runthere/runthere.cjs npx tsc --noEmit
@@ -386,7 +386,7 @@ You get the exit code of your command unchanged. `runthere` itself uses these co
 | 121 | Time limit exceeded, the run was stopped |
 | 122 | Result unknown. The run started or may have started, and then the connection was lost. Check `--history` before you repeat it. |
 | 125 | Transfer or preparation failed, the secret file check or the size limit stopped the send, or `--doctor` found an error |
-| 130 | Cancelled with Ctrl+C |
+| 130 | Cancelled with Ctrl+C. If you press it in the first seconds, before the run has started, Windows may end `runthere` with its own code -1073741510 instead. Nothing runs on the remote machine in that case. |
 | 255 | No connection |
 
 Your command can return one of these numbers too. The messages on the screen and `--history` help you tell them apart.
@@ -561,12 +561,18 @@ Most tests that run the remote script need Windows. Some tests have time limits 
 
 Tested:
 
-- The automated tests ran on one Windows 10 computer with Node.js 20 and Windows PowerShell 5.1. They use a stand-in for `ssh`. In the last run 525 tests passed and 3 were skipped. Two of the skipped tests stop `--dry-run` with a signal and do not run on Windows. The third needs a session without administrator rights.
+- The automated tests ran on one Windows 10 computer with Node.js 20 and Windows PowerShell 5.1. They use a stand-in for `ssh`. In the last run 528 tests passed and 3 were skipped. Two of the skipped tests stop `--dry-run` with a signal and do not run on Windows. The third needs a session without administrator rights.
 - A trial ran between two Windows 10 computers with Node.js 20. It used a small project without packages. It covered `--doctor`, `--check`, `--dry-run`, the first setup, uncommitted changes, exit codes, `--sequence`, `--collect`, `--stdin`, `--timeout`, the secret file check, `--history` and `--show-output`.
+- A second trial on 27 December 2026 used the same two computers and a small sample project with one npm package. Each case ran at least 3 times:
+  - Package installation: the first run installed the package, and later runs without a change did not install it again.
+  - Two runs at the same time, from two branches and from the same folder.
+  - Cancelling with Ctrl+C in a pseudo-terminal. No process of the run was left on the remote machine.
+  - A lost connection, by ending the `ssh` process on the sending computer. `runthere` answered with code 122, the run ended after the `--grace` time, and the next run worked.
 
 Not tested:
 
-- With a real remote machine: package installation, fetching from `origin`, two runs at the same time, cancelling with Ctrl+C and a lost connection
+- Fetching from `origin` with a real remote machine
+- A connection that breaks because of the network itself (cable, Wi-Fi, standby)
 - The manual setup commands in this file (they have not been run in this form on any computer) and the removal steps
 - A first installation with `setup-remote.ps1` on Windows 10 or 11, and the firewall rule between two separate machines. See [Quick start](#quick-start) for what was tried. The script's automated tests use a stand-in for the system.
 - Linux or macOS as the sending computer
