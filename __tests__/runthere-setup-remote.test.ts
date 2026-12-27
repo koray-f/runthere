@@ -132,6 +132,8 @@ $REAL_SHELL = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
 $KEY = '${KEY}'
 $OWNER = [regex]'^O:.*?(?=G:)'
 function Add-Log([string]$text) { $sim.Log.Add($text) }
+# The saved undo list is checked by its content; the log stays the list of changes to the system.
+function Add-FileLog([string]$p, [string]$text) { if ((Split-Path $p -Leaf) -notlike 'runthere-undo-*.txt') { Add-Log $text } }
 function Assert-Temp([string]$p) { if (-not [IO.Path]::GetFullPath($p).StartsWith($Work, 'OrdinalIgnoreCase')) { throw "WRITE OUTSIDE THE TEMPORARY FOLDER: $p" } }
 function New-NotFound { New-Object Management.Automation.ErrorRecord (New-Object Exception 'not found'), 'not found', 'ObjectNotFound', $null }
 
@@ -228,14 +230,14 @@ function Test-Path { param($Path, $LiteralPath)
 }
 function New-Item { param($Path, $ItemType, [switch]$Force)
   if ($Path -like 'HKLM:*') { Add-Log "New-Item $Path force=$Force"; $sim.Registry[$Path] = @{}; return }
-  Assert-Temp $Path; Add-Log "New-Item $ItemType"
+  Assert-Temp $Path; Add-FileLog $Path "New-Item $ItemType"
   Microsoft.PowerShell.Management\New-Item -Path $Path -ItemType $ItemType
 }
 function New-ItemProperty { param($Path, $Name, $PropertyType, $Value, [switch]$Force) Add-Log "New-ItemProperty $Name"; if (-not $sim.RegistryDeaf) { $sim.Registry[$Path][$Name] = $Value } }
 function Set-ItemProperty { param($Path, $Name, $Value) $sim.Registry[$Path][$Name] = $Value }
 function Remove-ItemProperty { param($Path, $Name) $sim.Registry[$Path].Remove($Name) }
 function Get-ItemProperty { param($Path) if ($Path -like '*ProfileList*') { return [pscustomobject]@{ ProfileImagePath = "$Work\other-home" } }; [pscustomobject]$sim.Registry[$Path] }
-function Add-Content { param($LiteralPath, $Value, $Encoding) Assert-Temp $LiteralPath; Add-Log 'Add-Content'; Microsoft.PowerShell.Management\Add-Content -LiteralPath $LiteralPath -Value $Value -Encoding $Encoding }
+function Add-Content { param($LiteralPath, $Value, $Encoding) Assert-Temp $LiteralPath; Add-FileLog $LiteralPath 'Add-Content'; Microsoft.PowerShell.Management\Add-Content -LiteralPath $LiteralPath -Value $Value -Encoding $Encoding }
 function Set-Content { param($LiteralPath, $Value) Assert-Temp $LiteralPath; Microsoft.PowerShell.Management\Set-Content -LiteralPath $LiteralPath -Value $Value }
 function Remove-Item { param($LiteralPath) Assert-Temp $LiteralPath; Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath }
 function Invoke-RestMethod { param($Uri, $Method, $ContentType, $Body) Add-Log "Invoke-RestMethod $Uri"; $sim.Report = [Text.Encoding]::UTF8.GetString($Body) }
@@ -291,6 +293,11 @@ function Invoke-Run([hashtable]$Options = @{}) {
 }
 # Runs the printed undo lines unchanged.
 function Invoke-Undo { foreach ($line in $sim.Screen | Where-Object { $_ -match '^    (\$acl|icacls |if \(|(Remove|Set|Stop)-)' }) { . ([scriptblock]::Create($line.Trim())) } }
+# The saved undo lists of this fake computer: one table per file.
+function Get-UndoFile {
+  if (-not [IO.Directory]::Exists("$env:ProgramData\ssh")) { return }
+  foreach ($file in [IO.Directory]::GetFiles("$env:ProgramData\ssh", 'runthere-undo-*.txt')) { @{ path = $file; lines = @(Get-Content -LiteralPath $file | ForEach-Object { "$_" }) } }
+}
 function Get-Fault([scriptblock]$Action) { try { & $Action | Out-Null; '' } catch { $_.Exception.Message } }
 `
 
@@ -299,6 +306,17 @@ New-Machine; $first = Get-Snapshot
 $result.fresh = Invoke-Run @{ PublicKey = $KEY }
 $result.freshAgain = Invoke-Run @{ PublicKey = $KEY }
 New-Machine; $before = Get-Snapshot; $null = Invoke-Run; Invoke-Undo; $sim.Registry.Remove($SSH_KEY); $result.freshUndone = $before -eq (Get-Snapshot)
+# the saved list: the same lines as on the screen, running them from the file restores the earlier state, a run without changes saves nothing
+New-Machine @{ Acl = $GOOD_ACL }; Write-AdminFile "${OTHER_KEY}${'`'}r${'`'}n"; $before = Get-Snapshot; $result.saved = Invoke-Run @{ PublicKey = $KEY }; $null = Invoke-Run @{ PublicKey = $KEY }; $result.savedFiles = @(Get-UndoFile)
+foreach ($line in $result.savedFiles[0].lines) { . ([scriptblock]::Create($line)) }; $sim.Registry.Remove($SSH_KEY); $result.savedUndone = $before -eq (Get-Snapshot)
+# a file with the same name is left alone (one for every second in which the run can reach that point)
+New-Machine; [IO.Directory]::CreateDirectory("$env:ProgramData\ssh") | Out-Null
+$now = [DateTime]::Now; foreach ($second in 0..300) { [IO.File]::WriteAllText("$env:ProgramData\ssh\runthere-undo-$($now.AddSeconds($second).ToString('yyyyMMdd-HHmmss')).txt", 'mine') }
+$result.taken = Invoke-Run; $result.takenKept = @(Get-UndoFile | Where-Object { "$($_.lines)" -cne 'mine' }).Count -eq 0
+# the key file of a standard account whose name is not ASCII
+New-Machine; $sim.Account.IsAdmin = $false; $sim.Account.Home = "$env:ProgramData\h$([char]0xFC)$([char]0x15F)"
+foreach ($dir in "$env:ProgramData\ssh", $sim.Account.Home) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
+$result.savedForeign = Invoke-Run @{ PublicKey = $KEY }; $result.savedForeignLines = @(Get-UndoFile)[0].lines
 New-Machine; $result.freshWhatIf = Invoke-Run @{ PublicKey = $KEY; WhatIf = $true }
 New-RunningMachine @{ Admin = $false; Denied = $true }; $result.whatIfDenied = Invoke-Run @{ WhatIf = $true }
 New-Machine @{ Admin = $false }; $result.notAdmin = Invoke-Run
@@ -471,6 +489,7 @@ type Result = Record<RunName, Run> & Record<KeyRunName, KeyRun>
   & Record<'freshUndone' | 'runningUndone' | 'cmdShellUndone' | 'rulePrivateUndone' | 'ruleCreatedUndone' | 'sameAccount', boolean>
   & { strictRules: { Names: string[]; Fault?: string } }
   & { closed: Run[]; foreignRights: KeyRun[]; trusted: KeyRun[]; tools: string[]; accountFaults: string[] }
+  & { saved: Run; savedFiles: Array<{ path: string; lines: string[] }>; savedUndone: boolean; taken: Run; takenKept: boolean; savedForeign: Run; savedForeignLines: string[] }
   & { undoneCreated: boolean; undoneShared: string; undoneNear: string; plantedUndone: string; toolRan: boolean }
   & { foreign: Run[]; aclFit: boolean[]; keyLines: Array<string | null> }
   & { elevated: { sameName: boolean; found: { Name: string; Home: string; IsAdmin: boolean; Elevated: string } } }
@@ -605,6 +624,34 @@ describeWindows('setup-remote.ps1 (fake system, Windows)', () => {
     expect(r.policyWins.log).not.toContain('New-ItemProperty DefaultShell')
     expect(r.profileDeaf.code).toEqual([1])
     expect(r.profileDeaf.screen).toContain('[ERROR] Firewall rule: The firewall rule was written, but the value read back is different.')
+  })
+
+  it('the undo lines are saved next to the SSH server files; running the file restores the earlier state, a run without changes saves nothing', () => {
+    expect(r.savedFiles).toHaveLength(1)
+    const [{ path: file, lines }] = r.savedFiles
+    expect(path.basename(file)).toMatch(/^runthere-undo-\d{8}-\d{6}\.txt$/)
+    expect(r.saved.screen).toContain(`These commands are also saved in: ${file}`)
+    expect(lines[0]).toMatch(/^# .*as administrator/)
+    expect(lines.length).toBeGreaterThan(4)
+    expect(r.saved.screen).toContain(lines.slice(1).map((line) => `    ${line}`).join('\n'))
+    expect(r.savedUndone).toBe(true)
+  })
+
+  it('the saved undo lines keep an account name that is not ASCII', () => {
+    expect(r.savedForeign.code).toEqual([0])
+    expect(r.savedForeignLines.join('\n')).toContain('\\h\u00FC\u015F\\.ssh\\authorized_keys')
+  })
+
+  it('if the undo lines cannot be saved, the setup still succeeds and says so; the folder is not created, an existing file is kept', () => {
+    for (const run of [r.running, r.taken]) {
+      expect(run.code).toEqual([0])
+      expect(run.screen).toContain('To undo')
+      expect(run.screen).toContain('could not be saved to a file. Copy them before you close this window.')
+      expect(run.screen).not.toContain('also saved in')
+    }
+    expect(r.running.screen).toMatch(/The folder \S+ does not exist\./)
+    expect(r.running.log).not.toContain('New-Item Directory')
+    expect(r.takenKept).toBe(true)
   })
 
   it('running the printed undo lines unchanged restores the earlier state', () => {

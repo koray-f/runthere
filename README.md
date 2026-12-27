@@ -69,7 +69,7 @@ It only changes what is missing:
 
 It does not change whether SSH accepts passwords. It does not install Git or Node.js, but it tells you if one is missing.
 
-At the end it prints the command for the sending computer and the fingerprint of the remote machine. If it changed something, it also prints the commands that undo the changes.
+At the end it prints the command for the sending computer and the fingerprint of the remote machine. If it changed something, it also prints the commands that undo the changes and saves them in `C:\ProgramData\ssh\runthere-undo-<date>-<time>.txt`.
 
 Exit code 0 means done, 1 means an error and 2 means not approved.
 

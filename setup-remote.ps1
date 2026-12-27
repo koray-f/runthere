@@ -657,7 +657,25 @@ function Write-UndoList($Run) {
   [array]::Reverse($lines)
   Write-Host '  To undo (PowerShell as administrator, in this order):'
   foreach ($line in $lines) { Write-Host "    $line" }
+  try { Write-Host "  These commands are also saved in: $(Save-UndoList $lines)" }
+  catch { Write-Host "  These commands could not be saved to a file. Copy them before you close this window. $($_.Exception.Message)" -ForegroundColor Yellow }
   Write-Host ''
+}
+
+# Keeps the undo lines after the window is closed. Output: the path of the file. The commands run as administrator later, so the
+# file goes to the folder of the SSH server, where other accounts cannot change it. The folder is not created here: with inherited
+# permissions everyone could write to it. Every run gets its own file and an existing file is never overwritten.
+function Save-UndoList([string[]]$Lines) {
+  $dir = (Get-SetupConstant).SshDir
+  if (-not (Test-Path -LiteralPath $dir)) { throw "The folder $dir does not exist." }
+  Assert-RealPath $dir
+  $now = [DateTime]::Now.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
+  $file = Join-Path $dir "runthere-undo-$now.txt"
+  New-Item -ItemType File -Path $file | Out-Null
+  $title = '# Undoes one run of setup-remote.ps1. PowerShell as administrator, in this order. If there are more of these files, start with the newest.'
+  # UTF8: the path of a key file can contain the name of an account.
+  Add-Content -LiteralPath $file -Value (@($title) + $Lines) -Encoding UTF8
+  $file
 }
 
 function Write-ToolNote($Tools) {

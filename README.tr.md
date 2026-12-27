@@ -69,7 +69,7 @@ Betik yalnızca eksik olanı değiştirir:
 
 Betik, SSH'nin parolayla girişi kabul edip etmediğine dokunmaz. Git ve Node.js kurmaz ama bunlardan biri eksikse size bildirir.
 
-İşlem bitince gönderen bilgisayarda çalıştıracağınız komutu ve uzak bilgisayarın parmak izini gösterir. Bir değişiklik yaptıysa bunu geri almak için kullanabileceğiniz komutları da gösterir.
+İşlem bitince gönderen bilgisayarda çalıştıracağınız komutu ve uzak bilgisayarın parmak izini gösterir. Bir değişiklik yaptıysa bunu geri almak için kullanabileceğiniz komutları da gösterir ve `C:\ProgramData\ssh\runthere-undo-<tarih>-<saat>.txt` dosyasına kaydeder.
 
 Çıkış kodu 0 ise işlem tamamlanmış, 1 ise bir hata oluşmuş, 2 ise işleme onay verilmemiş demektir.
 

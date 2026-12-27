@@ -126,6 +126,21 @@ try {
   }
   $noServer = if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { 'there is no SSH server after the first run' }
 
+  Invoke-Check 'the undo commands are saved in a file that only administrators can change' $noServer {
+    Assert-That ($run.Text -match 'also saved in: (\S.*\.txt)') 'the output names no file'
+    $file = $Matches[1]
+    $lines = @(Get-Content -LiteralPath $file | Select-Object -Skip 1)
+    Assert-That ($lines.Count -and -not @($lines | Where-Object { -not $run.Text.Contains($_) }).Count) "$($lines.Count) lines, not all of them are on the screen"
+    $acl = Get-Acl -LiteralPath $file
+    $change = [Security.AccessControl.FileSystemRights]'Write, Delete, ChangePermissions, TakeOwnership'
+    $sid = [Security.Principal.SecurityIdentifier]
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $writers = @($acl.GetAccessRules($true, $true, $sid) | Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and ($_.FileSystemRights -band $change) } | ForEach-Object { $_.IdentityReference.Value }) + $acl.GetOwner($sid).Value
+    $others = @($writers | Where-Object { $_ -notin 'S-1-5-32-544', 'S-1-5-18', $me } | Select-Object -Unique)
+    Assert-That (-not $others.Count) "others that can change it: $($others -join ', ')"
+    "$($lines.Count) lines in $file"
+  }
+
   Invoke-Check 'the service runs and starts automatically' $noServer {
     $service = Get-Service sshd
     $evidence = "$($service.Status), startup $($service.StartType)"
