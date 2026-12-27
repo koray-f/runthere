@@ -20,6 +20,12 @@ const NOT_STARTED = { codes: [runthere.INFRA_EXIT_CODE] }
  * whatever the machine setting is.
  */
 const TURKISH = "[Threading.Thread]::CurrentThread.CurrentCulture = 'tr-TR'\n"
+/**
+ * On Windows 10 a device name with an extension (aux.txt) is a device and git cannot delete it; on newer Windows it is a plain file
+ * and git deletes it itself (seen on Server 2025).
+ * A name that ends with a dot cannot be deleted by git on any of them: the tests of the long path cleanup use that.
+ */
+const DEVICE_NAME_FAILS = spawnSync('cmd', ['/d', '/c', 'for %I in (C:\\aux.txt) do @echo %~fI'], { encoding: 'utf8' }).stdout?.startsWith('\\\\.\\') ? 1 : 0
 
 describe('runthere.cjs local transfer leftovers', () => {
   let tmp: string, repo: string
@@ -121,7 +127,7 @@ describeWindows('runthere.cjs remote cleanup (Windows, locally)', () => {
     it('if check-ignore fails: 125, no file is deleted, the command does not run', () => {
       commitIgnore('*.log\n')
       expect(job('exit 0').status).toBe(0)
-      const names = ['root.log', 'new/a.log', 'new/con.txt']
+      const names = ['root.log', 'new/a.log', 'new/end.']
       put(...names)
       expectNotStarted(jobWith('echo RAN', NOT_STARTED, ['git check-ignore -z --stdin', 'git check-ignore -z --no-such-option']))
       expect(names.filter((rel) => !fs.existsSync(raw(rel)))).toEqual([])
@@ -129,11 +135,11 @@ describeWindows('runthere.cjs remote cleanup (Windows, locally)', () => {
 
     it('if the long path cleanup exceeds the time limit: 125, no file is deleted, the command does not run', () => {
       expect(job('exit 0').status).toBe(0)
-      put('aux.txt')
+      put('end.')
       const run = jobWith('echo RAN', NOT_STARTED, ['$from = Get-Date; $list = "$work.list"', '$from = (Get-Date).AddDays(-1); $list = "$work.list"'])
       expectNotStarted(run)
       expect(run.stderr).toContain('cleaning the work copy exceeded the time limit')
-      expect(fs.existsSync(raw('aux.txt'))).toBe(true)
+      expect(fs.existsSync(raw('end.'))).toBe(true)
     }, 2 * PARALLEL_RUN_TIMEOUT_MS)
 
     it.each([
@@ -141,19 +147,25 @@ describeWindows('runthere.cjs remote cleanup (Windows, locally)', () => {
       ['second', "try { Invoke-Step 'git clean -q -fd' }"],
     ])('the %s git clean cut off at the time limit: 125, the reason is printed, the command does not run', (_which, step) => {
       expect(job('exit 0').status).toBe(0)
-      put('aux.txt')
+      put('end.')
       const run = jobWith('echo RAN', NOT_STARTED, [step, "try { $script:prepState = 'prepare-timeout'; throw 'step interrupted' }"])
       expectNotStarted(run)
       expect(run.stderr).toContain('runthere: step interrupted')
     }, 2 * PARALLEL_RUN_TIMEOUT_MS)
 
-    it.each([[['aux.txt']], [['sub/aux.txt', 'sub/deep/con.txt']], [['end.']], [['nul/c.txt']]])('a name git cannot delete is deleted by long path and the run goes on: %j', (names) => {
+    it.each([
+      [['aux.txt'], DEVICE_NAME_FAILS],
+      [['sub/aux.txt', 'sub/deep/con.txt'], DEVICE_NAME_FAILS],
+      [['end.'], 1],
+      [['sub/end.', 'sub/deep/stop.'], 1],
+      [['nul/c.txt'], 1],
+    ])('a name git cannot delete is deleted by long path and the run goes on: %j', (names, failures) => {
       expect(job('exit 0').status).toBe(0)
       put(...names)
       const run = job('echo RAN& exit 4')
       expect(run.stdout).toContain('RAN')
       expect(run.status).toBe(4)
-      expect(run.stdout.match(/runthere: git clean failed, \d+ untracked/g)).toHaveLength(1)
+      expect(run.stdout.match(/runthere: git clean failed, \d+ untracked/g) ?? []).toHaveLength(failures)
       expect(names.filter((rel) => fs.existsSync(raw(rel)))).toEqual([])
       expect(fs.readdirSync(path.dirname(slot())).filter((f) => f.includes('.list'))).toEqual([])
       expect(job('exit 0').stdout).not.toContain('git clean failed')
@@ -192,9 +204,9 @@ describeWindows('runthere.cjs remote cleanup (Windows, locally)', () => {
       commitIgnore('report/\n*.log\nnode_modules/\n')
       expect(job('exit 0').status).toBe(0)
       const kept = ['report/r.txt', 'root.log', 'new/\u015f \u0131.log', 'new/node_modules/m.js', 'new/node_modules/aux.txt', 'repo/x.txt', 'new/inner/aux.txt']
-      const gone = ['aux.txt', 'new/aux.txt', 'new/\u011f \u0131.txt', 'new/sub/con.txt']
+      const gone = ['aux.txt', 'new/end.', 'new/\u011f \u0131.txt', 'new/sub/con.txt']
       put(...kept, ...gone)
-      fs.chmodSync(raw('new/aux.txt'), 0o444) // a read-only file is deleted too
+      fs.chmodSync(raw('new/end.'), 0o444) // a read-only file is deleted too
       for (const dir of ['repo', 'new/inner']) sh(path.join(slot(), dir), ['init', '-q'])
       kept.push('repo/.git/HEAD', 'new/inner/.git/HEAD')
       const run = job('exit 0')

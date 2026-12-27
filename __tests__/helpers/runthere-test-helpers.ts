@@ -405,7 +405,8 @@ const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuf
 /**
  * Deletes; on a busy folder it retries for `ms`. Returns the last error or null. The retry is done here: `maxRetries` of Node does
  * not retry at all on a busy folder that is
- * the working folder of a process (rmdir EBUSY), it fails on the first try (tried with Node 20).
+ * the working folder of a process (rmdir EBUSY), it fails on the first try (tried with Node 20; Node 24 retries, and its error is
+ * EPERM).
  */
 function tryRemove(dir: string, ms = 0): NodeJS.ErrnoException | null {
   const until = Date.now() + ms

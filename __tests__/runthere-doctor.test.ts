@@ -209,7 +209,9 @@ require('./shared.cjs')
 
   it('if git does not open the repository (unsafe ownership, deleted worktree): ERROR and 125; no user path is printed', async () => {
     const { cli, env } = setUp()
-    const refused = cli(['--doctor'], { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' })
+    // An empty value resets the safe.directory list: if the settings of the machine allow every folder (GitHub machines), the
+    // ownership check would never run
+    const refused = cli(['--doctor'], { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '' })
     expect(read(refused.stdout).text['local.repo']).toContain('owned by another')
     const orphan = path.join(tmp, 'orphaned')
     fs.mkdirSync(orphan)

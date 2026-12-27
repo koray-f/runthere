@@ -34,7 +34,13 @@ jobs:
           node-version: ${{ matrix.node }}
       # package.json names exact versions; install scripts of packages do not run
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
-      - run: npm test
+      # The tests start Windows PowerShell 5.1: under PowerShell 7 it would inherit the wrong module path.
+      # TEMP of the image is a short name (RUNNER~1); the tests compare full paths.
+      - name: Run the unit tests
+        shell: powershell
+        run: |
+          $env:TEMP = $env:TMP = Join-Path $env:USERPROFILE 'AppData\Local\Temp'
+          npm.cmd test
 
   # Two setup jobs on purpose: one leaves the accounts of the image alone, the other one replaces keys and adds accounts.
   install:

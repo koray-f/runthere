@@ -561,7 +561,7 @@ Most tests that run the remote script need Windows. Some tests have time limits 
 
 Tested:
 
-- The automated tests ran on one Windows 10 computer with Node.js 20 and Windows PowerShell 5.1. They use a stand-in for `ssh`. In the last run 528 tests passed and 3 were skipped. Two of the skipped tests stop `--dry-run` with a signal and do not run on Windows. The third needs a session without administrator rights.
+- The automated tests ran on one Windows 10 computer with Node.js 20 and Windows PowerShell 5.1. They use a stand-in for `ssh`. In the last run 529 tests passed and 3 were skipped. Two of the skipped tests stop `--dry-run` with a signal and do not run on Windows. The third needs a session without administrator rights.
 - A trial ran between two Windows 10 computers with Node.js 20. It used a small project without packages. It covered `--doctor`, `--check`, `--dry-run`, the first setup, uncommitted changes, exit codes, `--sequence`, `--collect`, `--stdin`, `--timeout`, the secret file check, `--history` and `--show-output`.
 - A second trial on 27 December 2026 used the same two computers and a small sample project with one npm package. Each case ran at least 3 times:
   - Package installation: the first run installed the package, and later runs without a change did not install it again.

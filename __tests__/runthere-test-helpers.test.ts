@@ -9,6 +9,13 @@ import { IS_WINDOWS, OWNER_FILE, PARALLEL_RUN_TIMEOUT_MS, type Proc, alive, coll
  * failed run says why.
  */
 
+/**
+ * The error code of deleting a non-empty folder that is the working folder of a process depends on the version (Windows: 20.20.2 →
+ * EBUSY; 24.24.0 → EPERM).
+ */
+const IS_NODE_20 = process.versions.node.startsWith('20.')
+const HELD_DIR_CODE = IS_NODE_20 ? 'EBUSY' : 'EPERM'
+
 const describeWindows = IS_WINDOWS ? describe : describe.skip // The helpers belong to tests that run on Windows only (PowerShell 5.1, Windows file lock)
 describeWindows('runthere.cjs test helpers (Windows, locally)', () => {
   let tmp: string, home: string
@@ -31,8 +38,9 @@ describeWindows('runthere.cjs test helpers (Windows, locally)', () => {
   it('a folder that is held briefly is deleted', async () => {
     fs.writeFileSync(path.join(home, 'x.txt'), 'x')
     await holdDir(home, 2000)
-    // The own retry of Node does not work here: it fails on the first try
-    expect(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })).toThrow('EBUSY')
+    // The own retry of Node 20 does not work here: it fails on the first try. A newer version retries and deletes: there only the
+    // fact that the folder is held is checked
+    expect(() => fs.rmSync(tmp, { recursive: true, force: true, ...(IS_NODE_20 && { maxRetries: 20, retryDelay: 100 }) })).toThrow(HELD_DIR_CODE)
     removeJobDirs(tmp)
     expect(fs.existsSync(tmp)).toBe(false)
   }, PARALLEL_RUN_TIMEOUT_MS)
@@ -41,7 +49,7 @@ describeWindows('runthere.cjs test helpers (Windows, locally)', () => {
     fs.writeFileSync(path.join(home, 'x.txt'), 'x')
     const holder = await holdDir(home, 90_000)
     const from = Date.now()
-    expect(() => removeJobDirs(tmp)).toThrow(new RegExp(`EBUSY[\\s\\S]*node\\.exe ${holder.pid} \\(.*working folder`))
+    expect(() => removeJobDirs(tmp)).toThrow(new RegExp(`${HELD_DIR_CODE}[\\s\\S]*node\\.exe ${holder.pid} \\(.*working folder`))
     expect(Date.now() - from).toBeLessThan(20_000)
     expect(alive(holder)).toBe(true)
   }, PARALLEL_RUN_TIMEOUT_MS)
