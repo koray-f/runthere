@@ -2,9 +2,9 @@
 
 [English](README.md)
 
-`runthere`, verdiğiniz komutu yerel ağınızdaki ikinci bir Windows bilgisayarda çalıştırır: testleriniz, tip denetimi, derleme. Git deponuzu o anki haliyle gönderir, commit etmediğiniz değişiklikler de buna dahildir. Çıktıyı ve çıkış kodunu kendi terminalinizde görürsünüz.
+Testler, tip denetimi ya da derleme kendi bilgisayarınızı uzun süre meşgul ederken aynı yerel ağdaki ikinci bir Windows bilgisayar boşta durabilir. `runthere`, Git deponuzu henüz commit etmediğiniz değişikliklerle birlikte o bilgisayara gönderip komutunuzu orada çalıştırır. Çıktıyı ve çıkış kodunu kendi terminalinizde görürsünüz.
 
-Aşağıdaki gerçek bir çalıştırmadır, yalnızca adlar ve yollar değiştirildi. Komut öteki bilgisayarda çalıştı:
+Öteki bilgisayarda çalışan bir komutun gerçek çıktısı (yalnızca adlar ve yollar değiştirildi):
 
 ```
 > node ../runthere/runthere.cjs node -v
@@ -15,27 +15,27 @@ v26.15.1
 runthere: total 8.4 s (until ssh returned; stages: node ../runthere/runthere.cjs --history)
 ```
 
-**İşinize yarar:** aynı ağda ikinci bir Windows bilgisayarınız var ve testleriniz ya da derlemeleriniz uzun sürüyor. Değişikliklerinizi commit etmeden önce denemek istediğinizde de kullanabilirsiniz.
+Ağınızda ikinci bir Windows bilgisayar varsa ve test ya da derleme uzun sürüyorsa **araç işinize yarar**. Değişikliklerinizi commit etmeden önce denemek için de kullanabilirsiniz.
 
-**İşinize yaramaz:**
+**Şu durumlarda ise işinize yaramaz**
 
-- komut birkaç saniyede bitiyorsa: denememizde yalnızca gönderme ve başlatma 7-12 saniye sürdü
-- komutun kendi bilgisayarınızdaki dosyaları değiştirmesi gerekiyorsa: öteki bilgisayarda yapılan değişiklikler orada kalır, yalnızca istediğiniz sonuç dosyaları geri gelir
-- komut etkileşimli bir terminal istiyorsa
-- öteki bilgisayarda Linux ya da macOS varsa ya da ona yalnızca internet üzerinden ulaşılıyorsa
+- Komut birkaç saniyede bitiyorsa. Denememizde yalnızca gönderip başlatmak 7-12 saniye sürdü.
+- Komutun kendi bilgisayarınızdaki dosyaları değiştirmesi gerekiyorsa. Uzak bilgisayardaki değişiklikler orada kalır, yalnızca istediğiniz sonuç dosyaları geri gelir.
+- Komut etkileşimli bir terminal gerektiriyorsa.
+- Uzak bilgisayarda Linux ya da macOS varsa ya da ona yalnızca internet üzerinden erişebiliyorsanız.
 
-**Durum:** erken sürüm. Araç, bağımlılığı olmayan tek bir Node.js dosyasıdır. Windows 10 bir bilgisayardan Windows 10 ve Windows 11 bilgisayarlara iş gönderilerek denendi. Windows 10 ya da 11'de sıfırdan ilk kurulum denenmedi. Ayrıntılar: [Neler denendi](#neler-denendi-neler-denenmedi).
+**Araç henüz erken bir sürümde** ve bağımlılığı olmayan tek bir Node.js dosyasından oluşuyor. Windows 10'dan hem Windows 10'a hem Windows 11'e iş göndermeyi denedik. Windows 10 ya da 11'de sıfırdan ilk kurulumu denemedik. Bkz. [Neler denendi](#neler-denendi-neler-denenmedi).
 
 ## Hızlı başlangıç
 
-Üzerinde çalıştığınız bilgisayar **gönderen bilgisayardır**. Komutu **uzak bilgisayar** çalıştırır. İkisi de güvendiğiniz aynı yerel ağda olmalı. Önce şunları kurun, kurulum betiği bunu yapmaz:
+Siz **gönderen bilgisayarda** çalışırsınız, komutu **uzak bilgisayar** çalıştırır. İkisi de güvendiğiniz aynı yerel ağda olmalı. Kurulum betiği şu araçları kurmaz, önce bunları kendiniz kurun.
 
-- Gönderen bilgisayar: [Node.js](https://nodejs.org) 18 veya üzeri, [Git](https://git-scm.com) ve OpenSSH istemcisi. İstemcinin kurulu olup olmadığını `ssh -V` gösterir.
-- Uzak bilgisayar: Windows, Git ve projenizin gerektirdiği araçlar. Varsayılan ayarlarda bunlar Node.js ve npm'dir.
+- Gönderen bilgisayara [Node.js](https://nodejs.org) 18 veya üzerini, [Git](https://git-scm.com)'i ve OpenSSH istemcisini kurun. `ssh -V` ile istemcinin kurulu olup olmadığına bakabilirsiniz.
+- Windows kullanan uzak bilgisayara Git'i ve projenizin gerektirdiği araçları kurun. Varsayılan ayarlarla Node.js ve npm gerekir.
 
 ### 1. Uzak bilgisayarı hazırlayın
 
-Uzak bilgisayarda PowerShell'i açın. Betiği indirip okuyun, sonra `-WhatIf` ile ne yapacağını görün. Bu seçenekle hiçbir şeyi değiştirmez.
+Uzak bilgisayarda PowerShell'i açıp betiği indirin ve okuyun. `-WhatIf` ile çalıştırdığınızda betik hiçbir şeyi değiştirmeden planını gösterir.
 
 ```powershell
 cd $HOME
@@ -44,7 +44,7 @@ notepad .\setup-remote.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1 -WhatIf
 ```
 
-Ardından PowerShell'i yönetici olarak açın, aynı klasöre geçin ve betiği çalıştırın. Planı yeniden gösterir ve herhangi bir değişiklik yapmadan önce onayınızı ister.
+Şimdi PowerShell'i yönetici olarak açıp aynı klasörde betiği çalıştırın. Betik planı yeniden gösterir ve bir şey değiştirmeden önce onayınızı ister.
 
 ```powershell
 cd C:\Users\<hesap>
@@ -53,17 +53,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1
 
 Betik yalnızca eksik olanı değiştirir:
 
-- OpenSSH sunucusunu kurar ve başlatır. Sunucu, bilgisayar her açıldığında kendiliğinden başlar.
-- Güvenlik duvarında SSH'yi (22 numaralı port) yalnızca yerel alt ağa açar. Windows ağınızı ortak (Public) olarak işaretlediyse bu orada da geçerli olur ve betik sizi uyarır.
-- SSH ile girildiğinde açılan programı (oturum kabuğunu) Windows PowerShell yapar. **Bu ayar o bilgisayardaki bütün SSH girişlerini etkiler.**
+- OpenSSH sunucusunu kurup başlatır ve bilgisayar her açıldığında sunucunun otomatik başlamasını sağlar.
+- Güvenlik duvarında SSH portunu (22) yalnızca yerel alt ağa açar. Windows ağınızı ortak (Public) olarak işaretlediyse kural o ağda da geçerli olur ve betik sizi uyarır.
+- Oturum kabuğunu, yani SSH ile giriş yaptığınızda açılan programı Windows PowerShell olarak ayarlar. **Bu ayar o bilgisayardaki bütün SSH girişlerini etkiler.**
 
-SSH'ye parolayla girişi kapatmaz. Sonunda 2. adımda kullanacağınız komutu ve bir parmak izini gösterir, ikisini de saklayın. Bir şey değiştirdiyse geri alma komutlarını da gösterir. [Ayrıntılar](docs/setup.tr.md#setup-remoteps1-ne-yapar)
+Betik SSH'ye parolayla girişi kapatmaz. Sonunda gösterdiği komutu ve parmak izini 2. adım için saklayın. Bir değişiklik yaptıysa geri alma komutlarını da gösterir. [Ayrıntılar](docs/setup.tr.md#setup-remoteps1-ne-yapar)
 
 ### 2. Kendi bilgisayarınızı bağlayın
 
-**Uzak bilgisayardaki hesap yöneticiyse, bu adımda oluşan anahtarla oradaki bütün yönetici hesaplarına giriş yapılabilir.** Erişimi sınırlamak istiyorsanız standart hesap kullanın.
+**Uzak bilgisayardaki hesap yöneticiyse bu adımda oluşan anahtarla oradaki bütün yönetici hesaplarına giriş yapılabilir.** Erişimi sınırlamak istiyorsanız standart hesap kullanın.
 
-Gönderen bilgisayarda, proje klasörünüzün bulunduğu üst klasörde PowerShell'i açın, böylece `runthere` projenizin yanına iner. Son satır, betiğin gösterdiği komuttur.
+Gönderen bilgisayarda PowerShell'i proje klasörünüzün bir üst klasöründe açın ki `runthere` klasörü projenizin yanında oluşsun. Son satırda betiğin gösterdiği komutu kullanın.
 
 ```powershell
 git clone https://github.com/koray-f/runthere.git
@@ -71,29 +71,29 @@ cd runthere
 node runthere.cjs --setup <hesap>@<adres>
 ```
 
-Komut önce planı gösterir ve onayınızı ister. Ardından kendine ait bir SSH anahtarı oluşturur, anahtarın açık kısmını uzak bilgisayara koyar ve SSH ayarlarınıza `runthere` adını (takma ad) ekler. İlk bağlantıda yalnızca parmak izi 1. adımdakiyle aynıysa devam edin. `ssh` uzak hesabın parolasını sorar, yazarken ekranda hiçbir şey görünmez.
+Son komut planı gösterip onayınızı ister. Onay verdiğinizde araç kendine bir SSH anahtarı oluşturur, açık anahtarı uzak bilgisayara kopyalar ve SSH ayarlarınıza `runthere` takma adını ekler. İlk bağlantıda yalnızca parmak izi 1. adımdakiyle aynıysa devam edin. `ssh` uzak hesabın parolasını sorar, yazarken ekranda hiçbir şey görünmez.
 
-Anahtarın parolası yoktur, çünkü `runthere` soru yanıtlayamaz. `~/.ssh/runthere_ed25519` dosyasını ele geçiren biri uzak bilgisayara girebilir.
+`runthere` parola sorusuna yanıt veremediği için anahtarın parolası yoktur. `~/.ssh/runthere_ed25519` dosyasını ele geçiren biri uzak bilgisayara girebilir.
 
-Hesabın parolası yok mu? [Parolasız hesap](docs/setup.tr.md#parolasız-hesap) bölümüne bakın.
+Hesabın parolası yoksa [Parolasız hesap](docs/setup.tr.md#parolasız-hesap) bölümüne bakın.
 
 ### 3. Bir komut çalıştırın
 
-Projeniz en az bir commit içeren bir Git deposu olmalı. Varsayılan olarak paketler `npm ci` ile kurulur, bunun için `package-lock.json` gerekir.
+Projeniz en az bir commit içeren bir Git deposu olmalı. Paketler varsayılan olarak `npm ci` ile kurulur, bunun için `package-lock.json` gerekir.
 
-- Projeniz paket gerektirmiyorsa önce proje kökünde, içinde `{ "runthere": { "install": [] } }` yazan bir `runthere.json` dosyası oluşturun.
-- Paket gerektiriyor ama `package-lock.json` yoksa önce `install` ve `dependencyFiles` alanlarını ayarlayın, bkz. [Ayarlar](docs/reference.tr.md#ayarlar).
+- Paket gerekmiyorsa önce projenin kök klasöründe içeriği `{ "runthere": { "install": [] } }` olan bir `runthere.json` dosyası oluşturun.
+- Paket gerekiyorsa ve `package-lock.json` yoksa önce `install` ve `dependencyFiles` alanlarını [Ayarlar](docs/reference.tr.md#ayarlar) bölümünde anlatıldığı gibi ayarlayın.
 
-PowerShell'de ya da `cmd`'de proje klasörünüze geçin. İlk komut nelerin gönderileceğini gösterir ama göndermez. İkincisi gerçekten çalıştırır.
+PowerShell'de ya da `cmd`'de proje klasörünüze geçin. İlk komut hiçbir şey göndermeden nelerin gönderileceğini gösterir. İkincisi işi uzak bilgisayarda başlatır.
 
 ```sh
 node ../runthere/runthere.cjs --dry-run
 node ../runthere/runthere.cjs node -v
 ```
 
-İlk iş Git geçmişinin tamamını gönderir ve paketleri kurar. Sonraki işlerde yalnızca yeni olan gönderilir. Git geçmişinde duran gizli bilgiler de gönderilir, bkz. [Güvenlik](#güvenlik). Artık kendi komutunuzu yazabilirsiniz, örneğin `npx tsc --noEmit` ya da `npm test`.
+İlk işte araç Git geçmişinin tamamını gönderip paketleri kurar. Sonraki işlerde yalnızca yeni olanları gönderir. Git geçmişindeki gizli bilgiler de gönderilir, bkz. [Güvenlik](#güvenlik). Artık `npx tsc --noEmit` ya da `npm test` gibi kendi komutlarınızı çalıştırabilirsiniz.
 
-Bir şey çalışmazsa `node ../runthere/runthere.cjs --doctor` komutunu çalıştırın ve `what to do:` ile başlayan satırları izleyin.
+Sorun çıkarsa `node ../runthere/runthere.cjs --doctor` komutunu çalıştırıp `what to do:` ile başlayan satırlardaki önerileri uygulayın.
 
 ## Günlük komutlar
 
@@ -103,29 +103,29 @@ Seçenekleri komuttan önce yazın.
 |---|---|
 | Bir kez gönderip birkaç denetim çalıştırmak | `node ../runthere/runthere.cjs --sequence "npx tsc --noEmit" "npx vitest run"` |
 | Sonuç dosyalarını geri almak | `node ../runthere/runthere.cjs --collect coverage npx vitest run --coverage` |
-| Dakika olarak süre sınırı koymak | `node ../runthere/runthere.cjs --timeout 20 npm run build` |
+| Süreyi dakika cinsinden sınırlamak | `node ../runthere/runthere.cjs --timeout 20 npm run build` |
 | Son işleri görmek | `node ../runthere/runthere.cjs --history` |
 | Bir işin çıktısını yeniden okumak | `node ../runthere/runthere.cjs --show-output <iş numarası>` |
-| İptal etmek | Ctrl+C. İş uzak bilgisayarda da durur, o sırada ona ulaşılamıyorsa 5 dakika sonra durur. |
+| İptal etmek | Ctrl+C'ye basınca iş uzak bilgisayarda da durur. O anda ona ulaşılamıyorsa 5 dakika sonra durur. |
 
-Bütün seçenekler, çıkış kodları ve ayarlar [başvuru belgesinde](docs/reference.tr.md).
+Tüm seçenekler, çıkış kodları ve ayarlar [başvuru belgesinde](docs/reference.tr.md).
 
 ## Güvenlik
 
-**`runthere` aracını yalnızca güvendiğiniz depolarla, bilgisayarlarla ve ağlarla kullanın. Onu yalnızca kendi yerel ağınızda çalıştırın.** Uzak bilgisayarın SSH portunu internete açmayın.
+**`runthere` aracını yalnızca güvendiğiniz depolarla, bilgisayarlarla ve ağlarla kullanın. Yalnızca kendi yerel ağınızda çalıştırın.** Uzak bilgisayarın SSH portunu internete açmayın.
 
-- **Komutlar yalıtılmış bir ortamda çalışmaz.** Komutlar uzak bilgisayardaki SSH hesabının yetkilerini kullanır. Projenin testleri, paket betikleri ve `runthere.json` dosyasındaki `install` ve `prepare` komutları da aynı yetkilerle çalışır. Depoyu siz yazmadıysanız aracı orada kullanmadan önce bunları okuyun.
-- **Neler gönderilir?** Git'in yok saydığı yeni dosyalar gönderilmez. Araç aşağıdaki bilgileri ve dosyaları gönderir.
+- **Komutlar yalıtılmış bir ortamda çalışmaz.** Uzak bilgisayardaki SSH hesabının yetkileriyle çalışırlar. Projenin testleri, paket betikleri ve `runthere.json` içindeki `install` ve `prepare` komutları da aynı yetkilere sahiptir. Depoyu siz yazmadıysanız aracı orada kullanmadan önce bunları okuyun.
+- **Gönderilen dosyalar ve bilgiler.** Araç, Git'in yok saydığı yeni dosyaları atlar ve şunları gönderir.
   - Git geçmişi ve henüz commit etmediğiniz değişiklikler
   - Git'in yok saymadığı yeni dosyalar
   - Komut ve `--stdin` kullandıysanız komutun girdisi
   - Dalın adı ve gönderen bilgisayarın adı
   - Ayarlardaki `env` değerleri
   - Kullanıcı adı ve parolası çıkarılmış `origin` adresi
-- **Gizli dosya denetimi nasıl yapılır?** Yeni dosyalar arasında `.env`, `*.pem`, `*.key`, `id_rsa`, `credentials.json` ve benzeri adlar varsa araç gönderimi durdurur. Bu denetimde yalnızca dosya adlarına bakılır, içerikler okunmaz. Git'in zaten izlediği dosyalar gönderimi engellemez. Gönderilecek commit'lerde adı gizli dosyaya benzeyen bir dosya varsa araç yalnızca uyarı verir.
-- **Uzak bilgisayarda neler kalır?** Kod, Git geçmişi, kayıtlar ve çıktılar uzak bilgisayarda kalır. Araç, bilinen kalıplara uyan gizli bilgileri iş kaydında ve saklanan çıktılarda maskeler. Bazı gizli bilgiler gözden kaçabilir. Bu yüzden komutlara ve çıktılara gizli bilgi koymayın.
-- **Geçici dosyalarda hangi bilgiler bulunur?** Komut, `env` değerleri ve `--stdin` girdisi geçici bir betikle gönderilir. Komut ve `env` değerleri bu betikte açık metin olarak yer alır. Girdi Base64 ile kodlanır. Base64 şifreleme sağlamaz. Betik çalışmaya başlar başlamaz kendini siler. Aktarım daha önce kesilirse betik uzak bilgisayarda `%USERPROFILE%` altında kalabilir. Aradan 24 saat geçtikten sonra çalıştırılan bir iş bu betiği siler. Araç yükleme sırasında zorla kapatılırsa kendi bilgisayarınızın geçici dosya klasöründe de bir kopya kalabilir. Araç bu kopyayı sonradan silmez. `env` içine gizli bilgi koymayın.
-- **Adres araması nasıl yapılır?** Bu özellik yalnızca SSH ayarlarınızdaki `HostName` değeri bir bilgisayar adıysa geçerlidir. Bazen bu adla bağlantı kurulamaz ya da farklı ad taşıyan bir bilgisayar yanıt verir. Bu durumda araç doğru bilgisayarı bulmak için yerel ağdaki açık SSH portlarını tarayabilir ve takma adınızla giriş yapmayı deneyebilir. Bunu istemiyorsanız `HostName` alanına bir IP adresi yazın ya da `RUNTHERE_ADDRESS` değerini `-` yapın. Bulunan adres `~/.runthere/address.json` dosyasında saklanır.
+- **Gizli dosya denetimi.** Araç yeni dosyalar arasında `.env`, `*.pem`, `*.key`, `id_rsa`, `credentials.json` ve benzeri adlar görürse gönderimi durdurur. Yalnızca adlara bakar, dosyaların içeriğini okumaz. Git'in zaten izlediği dosyalar gönderimi engellemez. Gönderilecek commit'lerde bir dosyanın adı gizli bilgi içerdiğini düşündürüyorsa araç yalnızca uyarı verir.
+- **Uzak bilgisayarda kalanlar.** Kod, Git geçmişi, kayıtlar ve çıktılar orada kalır. Araç iş kaydında ve saklanan çıktılarda bilinen kalıplara uyan gizli bilgileri maskeler. Bazılarını gözden kaçırabileceği için komutlara ve çıktılara gizli bilgi koymayın.
+- **Geçici dosyalar.** Araç, komutu, `env` değerlerini ve `--stdin` girdisini geçici bir betikle gönderir. Betikte komut ve `env` değerleri açık metin olarak yer alırken girdi Base64 ile kodlanır. Base64 veriyi şifrelemez. Betik başlar başlamaz kendini siler ama aktarım daha önce kesilirse uzak bilgisayarda `%USERPROFILE%` altında kalabilir. Bu durumda betik, 24 saat geçtikten sonra çalıştırılan bir işte silinir. Yükleme sırasında araç zorla kapatılırsa kendi bilgisayarınızın geçici dosya klasöründe de bir kopya kalabilir ve araç bu kopyayı sonradan silmez. `env` içine gizli bilgi koymayın.
+- **Adres araması.** Yalnızca SSH ayarlarınızdaki `HostName` bir bilgisayar adıysa devreye girer. Bu adla bağlantı kurulamazsa ya da adı farklı bir bilgisayar yanıt verirse araç doğru bilgisayarı bulmak için yerel ağdaki açık SSH portlarını tarayabilir ve takma adınızla giriş yapmayı deneyebilir. Bunu istemiyorsanız `HostName` alanına bir IP adresi yazın ya da `RUNTHERE_ADDRESS` değerini `-` yapın. Araç bulduğu adresi `~/.runthere/address.json` dosyasında saklar.
 
 ## Neler denendi, neler denenmedi
 
@@ -137,7 +137,7 @@ Bütün seçenekler, çıkış kodları ve ayarlar [başvuru belgesinde](docs/re
 
 **Denenmeyenler:** Windows 10 ya da 11'de `setup-remote.ps1` ile sıfırdan ilk kurulum (betik orada yalnızca planını gösterdi ya da değiştirecek bir şey bulmadı), iki ayrı bilgisayar arasında güvenlik duvarı kuralı, geri alma komutları (gerçek bir sistemde), gönderen bilgisayarda Windows 11, gönderen bilgisayarda Linux ya da macOS.
 
-Sürümler, ayrıntılar ve listenin tamamı: [Neler denendi](docs/tested.tr.md).
+Sürümler, ayrıntılar ve tam liste [Neler denendi](docs/tested.tr.md) sayfasında.
 
 ## Daha fazlası
 

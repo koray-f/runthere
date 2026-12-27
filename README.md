@@ -2,9 +2,9 @@
 
 [Türkçe](README.tr.md)
 
-`runthere` runs a command on a second Windows computer in your local network: your tests, a type check, a build. It sends your Git repository as it is now, including changes you have not committed. You see the output and the exit code in your own terminal.
+Long tests, type checks or builds can keep your computer busy while a second Windows computer sits idle on the same local network. `runthere` sends your Git repository as it is, including uncommitted changes, and runs your command there. You see the output and exit code in your own terminal.
 
-This is a real run, with names and paths changed. The command ran on the other computer:
+Here's the output from a real run on the other computer, with names and paths changed:
 
 ```
 > node ../runthere/runthere.cjs node -v
@@ -15,27 +15,27 @@ v26.15.1
 runthere: total 8.4 s (until ssh returned; stages: node ../runthere/runthere.cjs --history)
 ```
 
-**It fits if** you have a second Windows computer on the same network and your tests or builds take long, or if you want to check changes before you commit them.
+**It fits if** you have a second Windows computer on the same network and want to run long tests or builds, or check changes before you commit them.
 
 **It does not fit if**
 
-- the command takes only seconds: sending and starting alone took 7 to 12 seconds in our trial
-- the command has to change your local files: changes made on the other computer stay there, except result files that you ask for
-- the command needs an interactive terminal
-- the other computer runs Linux or macOS, or is reachable only over the internet
+- Your command takes only seconds. In our trial, sending and starting alone took 7 to 12 seconds.
+- Your command must change your local files. Changes stay on the other computer except for result files you ask for.
+- Your command needs an interactive terminal.
+- The other computer runs Linux or macOS, or you can reach it only over the internet.
 
-**Status:** early version, one Node.js file without dependencies. It was tried from a Windows 10 computer to a Windows 10 and to a Windows 11 computer. A first installation on Windows 10 or 11 has not been tried. See [What was tried](#what-was-tried-and-what-was-not).
+**Status:** This early version is one Node.js file with no dependencies. We tried it from Windows 10 to Windows 10 and Windows 11, but have not tried a first installation on Windows 10 or 11. See [What was tried](#what-was-tried-and-what-was-not).
 
 ## Quick start
 
-You work on the **sending computer**. The **remote machine** runs the command. Both must be in the same local network, and one you trust. Install these first, the setup does not do it:
+You work on the **sending computer** while the **remote machine** runs your command. Both must be on the same local network, and you must trust that network. Install these tools first because setup does not install them.
 
-- Sending computer: [Node.js](https://nodejs.org) 18 or later, [Git](https://git-scm.com), and the OpenSSH client. `ssh -V` shows whether you have it.
-- Remote machine: Windows, Git, and the tools your project needs. By default these are Node.js and npm.
+- On the sending computer you need [Node.js](https://nodejs.org) 18 or later, [Git](https://git-scm.com) and the OpenSSH client. Run `ssh -V` to check for the client.
+- The remote machine needs Windows, Git and the tools your project needs. By default, these are Node.js and npm.
 
 ### 1. Prepare the remote machine
 
-Open PowerShell on the remote machine. Download the script, read it and look at its plan. With `-WhatIf` it changes nothing.
+On the remote machine, open PowerShell and download the script. Read it, then use `-WhatIf` to see the plan without changing anything.
 
 ```powershell
 cd $HOME
@@ -44,26 +44,26 @@ notepad .\setup-remote.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1 -WhatIf
 ```
 
-Then open PowerShell as administrator, go to the same folder and run it. It shows the plan again and asks before it changes anything.
+Then open PowerShell as administrator and run the script from the same folder. It shows the plan again and asks before making any changes.
 
 ```powershell
 cd C:\Users\<account>
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-remote.ps1
 ```
 
-It changes only what is missing:
+The script changes only what's missing.
 
-- It installs the OpenSSH server and starts it, also after every restart of the machine.
-- It opens SSH (port 22) in the firewall, only for the local subnet. If Windows has marked your network as public, this applies there too, and the script warns you.
-- It makes Windows PowerShell the program that starts at an SSH login (the login shell). **This applies to every SSH login on that machine.**
+- It installs and starts the OpenSSH server and sets it to start whenever the machine restarts.
+- It opens port 22 for SSH in the firewall only for the local subnet. If Windows marks your network as public, the rule applies there too and the script warns you.
+- It sets Windows PowerShell as the login shell, the program that starts when you log in over SSH. **This applies to every SSH login on that machine.**
 
-It does not turn off SSH login with a password. At the end it prints the command for step 2 and a fingerprint, so keep them. If it changed something, it also prints the commands that undo it. [Details](docs/setup.md#what-setup-remoteps1-does)
+The script does not disable SSH password login. Keep the command and fingerprint it prints at the end for step 2. If it made changes, it also prints commands to undo them. [Details](docs/setup.md#what-setup-remoteps1-does)
 
 ### 2. Connect your computer
 
 **If the account on the remote machine is an administrator, the key from this step gives access to every administrator account there.** Use a standard account if you want narrower access.
 
-On the sending computer, open PowerShell in the folder that contains your project folder, so that `runthere` ends up next to it. The last line is the command that the script printed.
+On the sending computer, open PowerShell one level above your project folder so `runthere` sits alongside it. For the last line, use the command the script printed.
 
 ```powershell
 git clone https://github.com/koray-f/runthere.git
@@ -71,73 +71,73 @@ cd runthere
 node runthere.cjs --setup <account>@<address>
 ```
 
-It shows a plan and asks first. Then it creates an SSH key of its own, puts the public part on the remote machine and adds the name `runthere` to your SSH configuration (an alias). At the first connection, continue only if the fingerprint matches the one from step 1. `ssh` asks for the password of the remote account; nothing appears while you type it.
+The last command shows a plan and asks for approval. It then creates its own SSH key, puts the public part on the remote machine and adds `runthere` as a name (alias) in your SSH configuration. On the first connection, continue only if the fingerprint matches the one from step 1. When `ssh` asks for the remote account's password, nothing appears as you type.
 
-The key has no passphrase, because `runthere` cannot answer a question. Whoever gets the file `~/.ssh/runthere_ed25519` can log in to the remote machine.
+Because `runthere` cannot answer prompts, the key has no passphrase. Anyone who gets `~/.ssh/runthere_ed25519` can log in to the remote machine.
 
-The account has no password? See [Account without a password](docs/setup.md#account-without-a-password).
+If the account has no password, see [Account without a password](docs/setup.md#account-without-a-password).
 
 ### 3. Run a command
 
-Your project must be a Git repository with at least one commit. By default its packages are installed with `npm ci`, which needs a `package-lock.json`.
+Your project must be a Git repository with at least one commit. By default, `npm ci` installs your packages and needs a `package-lock.json` file.
 
-- Your project needs no packages: first create a file `runthere.json` in its root with `{ "runthere": { "install": [] } }`.
-- It needs packages but has no `package-lock.json`: first set `install` and `dependencyFiles`, see [Settings](docs/reference.md#settings).
+- If your project needs no packages, first create `runthere.json` in its root with `{ "runthere": { "install": [] } }`.
+- If it needs packages but has no `package-lock.json`, first set `install` and `dependencyFiles` as shown in [Settings](docs/reference.md#settings).
 
-Go to your project folder in PowerShell or `cmd`. The first command shows what would be sent, without sending it. The second one runs for real.
+In PowerShell or `cmd`, go to your project folder. The first command previews what would be sent without sending it. The second runs for real.
 
 ```sh
 node ../runthere/runthere.cjs --dry-run
 node ../runthere/runthere.cjs node -v
 ```
 
-The first run sends the full Git history and installs the packages. Later runs send only what is new. A secret that is already in the Git history is sent too, see [Security](#security). Now use your own command, for example `npx tsc --noEmit` or `npm test`.
+The first run sends your full Git history, including any secrets in it, and installs the packages. See [Security](#security). Later runs send only what's new. You can now run your own command, such as `npx tsc --noEmit` or `npm test`.
 
-If something does not work, run `node ../runthere/runthere.cjs --doctor` and follow the lines that start with `what to do:`.
+If something goes wrong, run `node ../runthere/runthere.cjs --doctor` and follow the lines starting with `what to do:`.
 
 ## Everyday commands
 
-Options go before the command.
+Put options before the command.
 
 | You want to | Command |
 |---|---|
-| Run several checks with one send | `node ../runthere/runthere.cjs --sequence "npx tsc --noEmit" "npx vitest run"` |
+| Send once and run several checks | `node ../runthere/runthere.cjs --sequence "npx tsc --noEmit" "npx vitest run"` |
 | Bring result files back | `node ../runthere/runthere.cjs --collect coverage npx vitest run --coverage` |
 | Set a time limit in minutes | `node ../runthere/runthere.cjs --timeout 20 npm run build` |
-| See the last runs | `node ../runthere/runthere.cjs --history` |
-| Read the output of a run again | `node ../runthere/runthere.cjs --show-output <run ID>` |
-| Cancel | Ctrl+C. The run stops on the remote machine too, or after 5 minutes if that machine cannot be reached just then. |
+| See recent runs | `node ../runthere/runthere.cjs --history` |
+| Reread a run's output | `node ../runthere/runthere.cjs --show-output <run ID>` |
+| Cancel | Ctrl+C stops the run on the remote machine too. If that machine can't be reached just then, the run stops after 5 minutes. |
 
-All options, exit codes and settings are in the [reference](docs/reference.md).
+The [reference](docs/reference.md) lists all options, exit codes and settings.
 
 ## Security
 
 **Use `runthere` only with repositories, computers and networks you trust, and only within your own local network.** Do not open the SSH port of the remote machine to the internet.
 
-- **No sandbox.** Commands run with the rights of the remote SSH account. This includes the tests and package scripts of the project and the `install` and `prepare` commands in `runthere.json`. If someone else wrote the repository, read them before you use the tool there.
-- **What is sent.** New files that Git ignores are not sent. The tool sends:
+- **No sandbox.** Commands run with the remote SSH account's permissions. This includes project tests, package scripts and the `install` and `prepare` commands in `runthere.json`. If someone else wrote the repository, read them before using the tool there.
+- **What is sent.** The tool skips new files that Git ignores and sends the following items.
   - Git history and uncommitted changes
   - New files that Git does not ignore
   - The command and, with `--stdin`, the input
   - The branch name and the name of the sending computer
   - The `env` values from the settings
-  - The address of `origin`, without user name and password
-- **Secret file check.** Some new files stop the send, by their names: `.env`, `*.pem`, `*.key`, `id_rsa`, `credentials.json` and the like. Only names are checked, not contents. Files that Git already tracks do not stop the send. A secret-looking file in a commit that is about to be sent only gives a warning.
-- **What stays.** Code, history, logs and output remain on the remote machine. Known secret patterns are masked in the log and in saved output. Masking can miss secrets, so keep them out of commands and output.
-- **Values in temporary files.** The command, the `env` values and the `--stdin` input travel in a temporary script. The command and the `env` values are plain text in it. The input is in Base64, which is not encryption. The script deletes itself when it starts. If the transfer is interrupted before that, it can stay under `%USERPROFILE%` on the remote machine, and a later run deletes it after 24 hours. If the tool is killed during the upload, a copy can stay in the temporary folder of your computer. The tool does not delete that copy later. Do not put secrets into `env`.
-- **Address search.** This applies only if `HostName` in your SSH configuration is a computer name. Sometimes that name cannot be reached, or a machine with another name answers. Then the tool may scan the local network for open SSH ports and try to log in with your alias to find the right machine. If you do not want this, use an IP address as `HostName` or set `RUNTHERE_ADDRESS` to `-`. The address it finds is stored in `~/.runthere/address.json`.
+  - The address of `origin` without the username or password
+- **Secret file check.** The tool checks only names, not contents, and blocks the transfer for new files with names like `.env`, `*.pem`, `*.key`, `id_rsa` or `credentials.json`. Files Git already tracks don't block it, and a file that looks like a secret in a commit about to be sent triggers only a warning.
+- **What stays.** Code, history, logs and output stay on the remote machine. The tool masks known secret patterns in the log and saved output, but it can miss secrets, so keep them out of commands and output.
+- **Values in temporary files.** A temporary script carries the command and `env` values in plain text and the `--stdin` input in Base64, which is not encryption. The script deletes itself when it starts, but if the transfer is interrupted before then, it can remain under `%USERPROFILE%` on the remote machine until a later run deletes it after 24 hours. If the tool is killed during upload, a copy can remain in your computer's temporary folder, and the tool won't delete it later. Do not put secrets in `env`.
+- **Address search.** This applies only if `HostName` in your SSH configuration is a computer name. If that name is unreachable or a machine with another name answers, the tool may scan the local network for open SSH ports and try to log in with your alias to find the right machine. To prevent this, use an IP address for `HostName` or set `RUNTHERE_ADDRESS` to `-`. It saves the address it finds in `~/.runthere/address.json`.
 
 ## What was tried and what was not
 
 | Tried | Where |
 |---|---|
-| Real runs: uncommitted changes, exit codes, packages, two runs at once, Ctrl+C, lost connection (by ending `ssh`) | Windows 10 to Windows 11 with this version, Windows 10 to Windows 10 with earlier ones |
+| Real runs with uncommitted changes, exit codes, packages, two runs at once, Ctrl+C and a lost connection (by ending `ssh`) | Windows 10 to Windows 11 with this version, Windows 10 to Windows 10 with earlier versions |
 | `--setup` with a password typed by a person | Windows 10 to Windows 10, with an earlier state of 0.2.0 |
 | First installation with `setup-remote.ps1` | Temporary Windows Server 2022 machine on GitHub, for every change |
 
-**Not tried:** a first installation with `setup-remote.ps1` on Windows 10 or 11 (there it has only shown its plan or found nothing to change), the firewall rule between two separate computers, the undo commands on a real system, Windows 11 as the sending computer, and Linux or macOS as the sending computer.
+**Not tried:** We have not tried a first installation with `setup-remote.ps1` on Windows 10 or 11. On those systems it has only shown its plan or found nothing to change. We haven't tested the firewall rule between two separate computers, run the undo commands on a real system or used Windows 11, Linux or macOS as the sending computer.
 
-Versions, details and the full list: [What was tried](docs/tested.md).
+For versions, details and the full list, see [What was tried](docs/tested.md).
 
 ## More
 
