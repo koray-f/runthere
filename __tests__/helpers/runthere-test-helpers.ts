@@ -133,8 +133,10 @@ class P { static int Main() {
  */
 export const fakeSshWith = (check: (built: { stderr: string }) => void) => (dir: string, home: string, target = { hostname: 'runthere', port: 22, machine: 'RUNTHERE' }): NodeJS.ProcessEnv => {
   // FAKE_MODE: hung = the shell question of --check and the download never get an answer (process id in hung.pid) · lost = the run
-  // happens but the connection drops before its markers arrive · unreached = it drops before the run · dead = unreached + the
-  // withdrawal cannot connect either · cmd = the login shell is cmd · partial = only the start of the result package arrives
+  // happens but the connection drops before its markers arrive · killed = like lost, but ssh itself is killed (exit 1) ·
+  // killed-early = the same before the run · withdrawn = ssh waits until the script is withdrawn, then goes on · unreached = it
+  // drops before the run · dead = unreached + the withdrawal cannot connect either · cmd = the login shell is cmd · partial = only
+  // the start of the result package arrives
   const bin = path.join(dir, 'bin')
   fs.mkdirSync(bin, { recursive: true })
   const js = path.join(bin, 'fake.cjs')
@@ -161,13 +163,19 @@ if (mode === 'hung' && (last.startsWith('echo SHELL') || last.includes('CopyTo')
 const isJob = last.includes('RUNTHERE-STARTED')
 if (mode === 'dead' && (isJob || last.includes('WITHDRAWN'))) process.exit(255)
 if (isJob && mode === 'unreached') process.exit(255)
+if (isJob && mode === 'killed-early') process.exit(1)
+if (isJob && mode === 'withdrawn') {
+  const script = path.join(home, /runthere-run-[0-9-]+[.]ps1/.exec(last)[0])
+  for (let i = 0; i < 600 && fs.existsSync(script); i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+}
+const isLost = isJob && ['lost', 'killed'].includes(mode)
 if (mode === 'partial' && last.includes('CopyTo')) { process.stdout.write(fs.readFileSync(path.join(home, /runthere-collect-[^']+/.exec(last)[0])).subarray(0, 40)); process.exitCode = 255; return }
 const shell = ['-NoProfile', '-NonInteractive', '-Command', last]
-const options = { cwd: home, env: { ...process.env, USERPROFILE: home }, stdio: isJob && mode === 'lost' ? 'ignore' : 'inherit' }
+const options = { cwd: home, env: { ...process.env, USERPROFILE: home }, stdio: isLost ? 'ignore' : 'inherit' }
 const res = isJob && process.env.FAKE_SSHD
   ? spawnSync(${JSON.stringify(path.join(bin, 'sshd.exe'))}, [${JSON.stringify(path.join(bin, 'sshd.cjs'))}, ...shell], options)
   : spawnSync('powershell', shell, options)
-process.exit(isJob && mode === 'lost' ? 255 : res.status ?? 1)
+process.exit(isLost ? (mode === 'lost' ? 255 : 1) : res.status ?? 1)
 `)
   fs.copyFileSync(process.execPath, path.join(bin, 'sshd.exe'))
   fs.writeFileSync(path.join(bin, 'sshd.cjs'), `const { spawn } = require('child_process')

@@ -2749,6 +2749,9 @@ function git(args, opts = {}) {
     input: opts.input,
     maxBuffer: 64 * BYTES_PER_MB,
     stdio: ['pipe', 'pipe', 'pipe'],
+    // Runs in its own console: when git was attached to this one, a Ctrl+C pressed while git was starting sometimes reached no
+    // process at all (measured: 7 of 508 presses, this way 0 of 534)
+    windowsHide: true,
   }).trim()
 }
 
@@ -3308,13 +3311,12 @@ function runMarked(program, args, token, onText = () => undefined, onCommand = (
  * @returns {{ code: number, state: string, dropped?: boolean }}
  */
 function jobOutcome({ status, started, finished, command, unsure = false }) {
-  // A connection lost after the end (255) or a signal does not change the command's code; if the mark reports an error, ssh's 0 does
-  // not count as passed
-  if (finished !== null) return { code: [null, 0, SSH_CONNECT_FAILED].includes(status) ? finished : status, state: 'finished' }
+  // Only the mark tells the command's code: ssh's own code can mean a connection error (255) or that ssh was killed (1, 4294967295)
+  if (finished !== null) return { code: finished, state: 'finished' }
   if (command !== undefined) return { code: command, state: 'finished', dropped: true }
   if (started || unsure) return { code: UNKNOWN_EXIT_CODE, state: 'unknown' }
   if (status === SSH_CONNECT_FAILED) return { code: SSH_CONNECT_FAILED, state: NO_CONNECTION_STATE }
-  return { code: status || INFRA_EXIT_CODE, state: 'infra' }
+  return { code: INFRA_EXIT_CODE, state: 'infra' }
 }
 
 /** ssh's own messages for a connection that was never made. */
@@ -3401,14 +3403,15 @@ async function runJob(script, token) {
     const cancelled = await cancel
     // Ctrl+C after the end of the command does not change its result, it only stops collecting files
     if (commandCode !== null) return { code: commandCode, state: 'finished', dropped: true, interrupted: true }
-    // A run that ended before the request arrived keeps its own result
-    if (res.finished === null || res.finished === CANCEL_EXIT_CODE) return { code: CANCEL_EXIT_CODE, state: 'cancelled', cancelled }
+    // A run that ended before the request arrived keeps its own result. A withdrawn script never ran: an ssh that was just starting
+    // does not get the Ctrl+C and brings back the code of the missing script
+    if (res.finished === null || res.finished === CANCEL_EXIT_CODE || cancelled === 'notStarted') return { code: CANCEL_EXIT_CODE, state: 'cancelled', cancelled }
   }
   // The run is over: from here on Ctrl+C has nothing to cancel remotely (it only stops the download)
   process.removeListener('SIGINT', onInterrupt)
-  // 255 without marks: if ssh never connected or the script could be withdrawn, the run did not start. If neither holds, the mark
-  // may have been lost on the way.
-  const silent = res.status === SSH_CONNECT_FAILED && !res.started && res.finished === null
+  // No mark at all (ssh lost the connection or was killed): if ssh never connected or the script could be withdrawn, the run did not
+  // start. If neither holds, the mark may have been lost on the way.
+  const silent = !res.started && res.finished === null
   return { ...jobOutcome({ ...res, unsure: silent && !refused && !withdrawScript(remoteFile) }), pack: res.package }
 }
 
@@ -5942,6 +5945,7 @@ function reportOutcome({ code, state, cancelled, dropped, interrupted }, { id, t
     console.error(`runthere: RESULT UNKNOWN (exit ${code}): the run started (or may have started) on the remote machine, but its end was not reported (connection lost). `
       + `It continues there for at most ${config.disconnectGraceSeconds} s and is then stopped; if it finishes in that time, its result is written to the log. It was not run again locally. See: node ${tool} --history, node ${tool} --show-output ${id}`)
   }
+  if (state === 'infra') console.error(`runthere: the run did not start on the remote machine (exit ${code}): the connection ended while it was being sent or started; you can try again`)
   if (state === 'cancelled') console.error(`runthere: CANCELLED (exit ${code}): ${CANCEL_TEXT[cancelled]}. See: node ${tool} --history`)
   if (state === 'finished' && code === TIMEOUT_EXIT_CODE) {
     console.error(`runthere: exit ${code}: the run exceeded its time limit (${config.timeoutMinutes} min) and was stopped, or this is the command's own code; --history shows which. `

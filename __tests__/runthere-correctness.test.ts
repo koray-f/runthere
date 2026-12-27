@@ -346,6 +346,47 @@ console.log(['initial :', 'TAILFIRSTI==' + k('end'), 'mid :', k('begin'), 'FAKEK
       expect(fs.readFileSync(path.join(tmp, 'ssh.log'), 'utf8')).toContain('ServerAliveInterval=20 -o ServerAliveCountMax=6')
     }, PARALLEL_RUN_TIMEOUT_MS)
 
+    it('the code of a killed ssh is not taken for the result: 122 if the run ran, 125 and the reason if it did not', () => {
+      const cli = setUp()
+      const counter = path.join(tmp, 'counter.txt')
+      const job = writeNode('count.js', `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x')`)
+      const count = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0)
+      const killed = cli(['node', job], { FAKE_MODE: 'killed' })
+      expect([count(), killed.status]).toEqual([1, runthere.UNKNOWN_EXIT_CODE])
+      expect(killed.stderr).toContain('RESULT UNKNOWN')
+      const early = cli(['node', job], { FAKE_MODE: 'killed-early' })
+      expect([count(), early.status]).toEqual([1, runthere.INFRA_EXIT_CODE])
+      expect(early.stderr).toContain("the run did not start on the remote machine")
+      expect(fs.readdirSync(home).filter((f) => f.endsWith('.ps1'))).toEqual([])
+    }, PARALLEL_RUN_TIMEOUT_MS)
+
+    it('Ctrl+C that withdraws the job script before ssh dies counts as cancelled (130), not as the code of the script that could not run', () => {
+      const cli = setUp()
+      const ran = path.join(tmp, 'ran.txt')
+      const job = writeNode('run.js', `require('fs').writeFileSync(${JSON.stringify(ran)}, '')`)
+      // As if the key was pressed before ssh joined the console: the tool gets the signal, ssh does not
+      const hook = writeNode('key.cjs', `const cp = require('child_process'), start = cp.spawn
+if (/runthere[.]cjs$/.test(process.argv[1] || '')) cp.spawn = (...args) => {
+  if (args[0] === 'ssh' && args[1].at(-1).includes('RUNTHERE-STARTED')) setTimeout(() => process.emit('SIGINT', 'SIGINT'), 50)
+  return start(...args)
+}`)
+      const run = cli(['node', job], { FAKE_MODE: 'withdrawn', NODE_OPTIONS: `--require ${JSON.stringify(hook)}` })
+      expect([fs.existsSync(ran), run.status]).toEqual([false, runthere.CANCEL_EXIT_CODE])
+      expect(run.stderr).toContain('run withdrawn before it started')
+    }, PARALLEL_RUN_TIMEOUT_MS)
+
+    it('git does not join the console of the user: if it does, Windows now and then does not deliver a Ctrl+C that is pressed while git starts', () => {
+      const cli = setUp()
+      const seen = path.join(tmp, 'git.txt')
+      const hook = writeNode('watch.cjs', `const cp = require('child_process'), run = cp.execFileSync
+cp.execFileSync = (...args) => {
+  if (args[0] === 'git') require('fs').appendFileSync(${JSON.stringify(seen)}, args[2].windowsHide ? 'hidden ' : 'open ')
+  return run(...args)
+}`)
+      expect(cli(['--dry-run', 'node', '-v'], { NODE_OPTIONS: `--require ${JSON.stringify(hook)}` }).status).toBe(0)
+      expect(Array.from(new Set(fs.readFileSync(seen, 'utf8').trim().split(' ')))).toEqual(['hidden'])
+    }, PARALLEL_RUN_TIMEOUT_MS)
+
     it('when the runner of the script and the one withdrawing it race, the run either happens or is withdrawn, never both', () => {
       const ROUNDS = 400
       const at = (name: string) => path.join(home, name)

@@ -1450,6 +1450,11 @@ describe('runthere.cjs has the run started (decided by markers, not by the exit 
 
   it('if the connection is lost after the end marker, the command\'s code counts; an ssh that cannot start is an infrastructure error', async () => {
     expect(runthere.jobOutcome({ status: 255, started: true, finished: 0 })).toEqual({ code: 0, state: 'finished' })
+    // ssh was killed: on Windows its code is 1 or 4294967295
+    for (const status of [1, 4294967295]) {
+      expect(runthere.jobOutcome({ status, started: true, finished: 0 })).toEqual({ code: 0, state: 'finished' })
+      expect(runthere.jobOutcome({ status, started: false, finished: null })).toEqual({ code: runthere.INFRA_EXIT_CODE, state: 'infra' })
+    }
     expect(runthere.jobOutcome({ status: 3, started: true, finished: 3 })).toEqual({ code: 3, state: 'finished' })
     // if the end marker says failure, a 0 from ssh does not make it a success; a 0 without a marker is no success either
     expect(runthere.jobOutcome({ status: 0, started: true, finished: runthere.INFRA_EXIT_CODE })).toEqual({ code: runthere.INFRA_EXIT_CODE, state: 'finished' })
