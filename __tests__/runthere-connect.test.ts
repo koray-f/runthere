@@ -805,7 +805,8 @@ describeWindows('the script that adds the key on the remote machine (PowerShell 
       expect([add(true).state, readAcl(), read(true)]).toEqual(['ADDED', expect.stringMatching(STRICT_ACL), `${key.line}\n`])
       // Even if icacls returns 0 the result is read back: if SYSTEM can only read, the key is not written
       fs.rmSync(file(true))
-      expect(add(true, 'cmd', runthere.buildKeyScript(key).replace("'*S-1-5-18:F'", "'*S-1-5-18:R'"))).toEqual({ state: 'ERROR', reason: 'file permissions differ after writing' })
+      // /grant:r: if the file already has the full right in an explicit rule, a plain /grant does not reduce it
+      expect(add(true, 'cmd', runthere.buildKeyScript(key).replace("'*S-1-5-18:F'", "'*S-1-5-18:F';Cacls /grant:r '*S-1-5-18:R'"))).toEqual({ state: 'ERROR', reason: 'file permissions differ after writing' })
       expect(read(true)).toBe('')
     })
 

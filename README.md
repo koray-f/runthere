@@ -568,6 +568,7 @@ Tested:
   - Two runs at the same time, from two branches and from the same folder.
   - Cancelling with Ctrl+C in a pseudo-terminal. No process of the run was left on the remote machine.
   - A lost connection, by ending the `ssh` process on the sending computer. `runthere` answered with code 122, the run ended after the `--grace` time, and the next run worked.
+- A workflow on GitHub runs for every change, on temporary Windows Server machines. The automated tests run there on Windows Server 2025 with Node.js 20 and 24. On Windows Server 2022 and 2025 it also covers the first setup, package installation, two runs at the same time, Ctrl+C and a lost connection. One machine is both sides there.
 
 Not tested:
 
@@ -576,8 +577,8 @@ Not tested:
 - The manual setup commands in this file (they have not been run in this form on any computer) and the removal steps
 - A first installation with `setup-remote.ps1` on Windows 10 or 11, and the firewall rule between two separate machines. See [Quick start](#quick-start) for what was tried. The script's automated tests use a stand-in for the system.
 - Linux or macOS as the sending computer
-- Node.js versions other than 20
-- Windows 11 and Windows Server
+- Node.js versions other than 20 between two computers
+- Windows 11, and Windows Server between two separate machines
 - PowerShell 7 as the login shell of the remote machine
 - `--hook` in a running coding agent
 - A key loaded in an SSH agent, and the deploy key setup for private repositories

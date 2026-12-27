@@ -568,6 +568,7 @@ Aşağıdaki denemeler yapıldı.
   - İki ayrı daldan ve aynı klasörden aynı anda iki iş çalıştırma.
   - Sözde terminalde Ctrl+C ile iptal. Uzak bilgisayarda işe ait süreç kalmadı.
   - Bağlantının kopması. Bunun için gönderen bilgisayardaki `ssh` süreci kapatıldı. `runthere` 122 koduyla döndü, iş `--grace` süresi dolunca durdu ve sonraki iş sorunsuz çalıştı.
+- GitHub'daki bir iş akışı, her değişiklikte geçici Windows Server bilgisayarlarında çalışır. Otomatik testler orada Windows Server 2025 üzerinde, Node.js 20 ve 24 ile çalıştırılır. Windows Server 2022 ve 2025'te ayrıca ilk kurulum, paket kurulumu, aynı anda iki iş, Ctrl+C ve bağlantının kopması denenir. Bu denemelerde aynı bilgisayar hem gönderen hem uzak bilgisayardır.
 
 Aşağıdakiler denenmedi.
 
@@ -576,8 +577,8 @@ Aşağıdakiler denenmedi.
 - Bu dosyadaki elle kurulum komutları ve kaldırma adımları. Elle kurulum komutları bu haliyle hiçbir bilgisayarda çalıştırılmadı.
 - Windows 10 ya da 11'de `setup-remote.ps1` ile ilk kurulum ve iki ayrı bilgisayar arasında güvenlik duvarı kuralı. Yapılan denemeleri [Hızlı başlangıç](#hızlı-başlangıç) bölümünde bulabilirsiniz. Betiğin otomatik testlerinde gerçek sistemin davranışı taklit edilir.
 - Gönderen bilgisayarda Linux ya da macOS kullanımı
-- Node.js'in 20 dışındaki sürümleri
-- Windows 11 ve Windows Server
+- İki bilgisayar arasında Node.js'in 20 dışındaki sürümleri
+- Windows 11 ve iki ayrı bilgisayar arasında Windows Server
 - Uzak bilgisayarda oturum kabuğu olarak PowerShell 7 kullanımı
 - Çalışan bir kodlama ajanında `--hook` kullanımı
 - SSH agent'a yüklenmiş bir anahtarın kullanımı ve özel depolar için deploy key kurulumu
