@@ -10,6 +10,8 @@
 - Ctrl+C at the moment `ssh` starts now ends with code 130. Before, the code of the script that could not run was shown as the result.
 - Ctrl+C pressed while your files are being prepared is no longer lost now and then: `git` does not join your console any more.
 - Preparing a run no longer reads every file of your repository again, only the files that Git sees as changed. In a repository with 6,435 files this step took 0.8 instead of 2.3 seconds (median of 10 runs each on one computer).
+- Shorter README. The setup details, the reference and the list of trials moved to `docs/`, in English and Turkish.
+- Tried from a Windows 10 to a Windows 11 computer that was already set up.
 
 ## 0.1.0
 
