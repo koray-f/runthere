@@ -9,6 +9,7 @@
 - If `ssh` is ended from outside before the first message arrives, its exit code is no longer taken for the result of your command. You get 122 if the run may have started, and 125 if it did not.
 - Ctrl+C at the moment `ssh` starts now ends with code 130. Before, the code of the script that could not run was shown as the result.
 - Ctrl+C pressed while your files are being prepared is no longer lost now and then: `git` does not join your console any more.
+- Preparing a run no longer reads every file of your repository again, only the files that Git sees as changed. In a repository with 6,435 files this step took 0.8 instead of 2.3 seconds (median of 10 runs each on one computer).
 
 ## 0.1.0
 

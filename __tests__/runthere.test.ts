@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -778,6 +778,73 @@ describe('runthere.cjs working tree', () => {
     expect(sh(repo, ['show', `${snap}:a.txt`])).toBe('altered')
     expect(sh(repo, ['show', `${snap}:sub/folder/c.txt`])).toBe('altered')
     expect(runthere.snapshotCommit(repo)).toBe(snap)
+  })
+
+  describe('the preparation starts from the real index', () => {
+    const MOMENT = new Date('2026-12-01T00:00:00Z')
+    const LATER = new Date('2026-12-01T00:01:00Z')
+    /** a.txt changes with the same size and keeps its time; git can only tell the difference by the time of the index. */
+    const changeWithoutTrace = (repo: string, indexTime: Date) => {
+      const file = path.join(repo, 'a.txt')
+      fs.utimesSync(file, MOMENT, MOMENT)
+      sh(repo, ['add', 'a.txt'])
+      fs.utimesSync(path.join(repo, '.git/index'), indexTime, indexTime)
+      fs.writeFileSync(file, 'ONE\n')
+      fs.utimesSync(file, MOMENT, MOMENT)
+    }
+
+    it('a file that git counts as unchanged is not read again', () => {
+      const repo = newRepo(path.join(tmp, 'repo'))
+      changeWithoutTrace(repo, LATER)
+      expect(sh(repo, ['status', '--porcelain'])).toBe('')
+      expect(runthere.snapshotCommit(repo)).toBe(sh(repo, ['rev-parse', 'HEAD']))
+    })
+
+    it('a file that changed at the same moment as the index, with the same size, is not missed', () => {
+      const repo = newRepo(path.join(tmp, 'repo'))
+      changeWithoutTrace(repo, MOMENT)
+      expect(sh(repo, ['show', `${runthere.snapshotCommit(repo)}:a.txt`])).toBe('ONE')
+    })
+
+    /** Kinds of changes; for each one the tree that is sent must be the tree of an empty index, which reads every file. */
+    const CHANGES: Record<string, (repo: string) => void> = {
+      'changed, new and deleted file': (repo) => {
+        fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n')
+        fs.writeFileSync(path.join(repo, 'new.txt'), 'new\n')
+        fs.rmSync(path.join(repo, 'package-lock.json'))
+      },
+      'staged but not committed': (repo) => {
+        fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n')
+        sh(repo, ['add', 'a.txt'])
+        sh(repo, ['rm', '-q', '--cached', 'package-lock.json'])
+      },
+      'merge conflict': (repo) => {
+        const commit = (text: string) => {
+          fs.writeFileSync(path.join(repo, 'a.txt'), text)
+          sh(repo, ['commit', '-q', '-a', '-m', text.trim()])
+        }
+        sh(repo, ['checkout', '-q', '-b', 'side'])
+        commit('side\n')
+        sh(repo, ['checkout', '-q', 'main'])
+        commit('main\n')
+        expect(() => sh(repo, ['merge', 'side'])).toThrow()
+        expect(sh(repo, ['ls-files', '-u'])).not.toBe('')
+      },
+      'split index': (repo) => {
+        sh(repo, ['update-index', '--split-index'])
+        fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n')
+      },
+      'no index': (repo) => fs.rmSync(path.join(repo, '.git/index')),
+    }
+    it.each(Object.keys(CHANGES))('%s: the same tree is sent as when every file is read', (name) => {
+      const repo = newRepo(path.join(tmp, 'repo'))
+      CHANGES[name]?.(repo)
+      const env = { ...CLEAN_ENV, GIT_INDEX_FILE: path.join(tmp, 'empty-index') }
+      const full = (args: string[]) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim()
+      full(['read-tree', 'HEAD'])
+      full(['add', '-A'])
+      expect(sh(repo, ['rev-parse', `${runthere.snapshotCommit(repo)}^{tree}`])).toBe(full(['write-tree']))
+    })
   })
 
   it('the bundle exclude list goes through stdin: thousands of known commits do not overflow the command line; null if nothing is to be sent', () => {

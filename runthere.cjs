@@ -2786,6 +2786,26 @@ function hiddenLocalPaths(cwd) {
 }
 
 /**
+ * Fills the temporary index with HEAD. It starts from a copy of the real index, so git does not read files again whose time and size
+ * did not change (with an empty index every send read every file). The copy is only for speed: if it cannot be used, the index is
+ * built from HEAD alone. One difference: a file that is untouched, but whose rule in .gitattributes changed later, counts as
+ * unchanged like in `git status` and is sent as it is in HEAD.
+ */
+function fillIndexFromHead(tmpIndex, cwd, env) {
+  try {
+    const real = path.resolve(cwd, git(['rev-parse', '--git-path', 'index'], { cwd }))
+    const { atimeMs, mtimeMs } = fs.statSync(real)
+    fs.copyFileSync(real, tmpIndex)
+    // Git finds a file that changed at the same moment as the index by the time of the index; a copy with a newer time would hide it
+    fs.utimesSync(tmpIndex, new Date(atimeMs), new Date(Math.floor(mtimeMs)))
+    git(['-c', 'core.splitIndex=false', 'read-tree', '--reset', 'HEAD'], { cwd, env })
+  } catch {
+    fs.rmSync(tmpIndex, { force: true })
+    git(['read-tree', 'HEAD'], { cwd, env })
+  }
+}
+
+/**
  * Commit of the working tree (separate index; includes untracked files that are not ignored). Date and author come from HEAD: same
  * state = same ID.
  * Returns HEAD if the state equals HEAD.
@@ -2798,7 +2818,7 @@ function snapshotCommit(from, storeEnv = {}) {
   const tmpIndex = path.join(os.tmpdir(), `runthere-index-${process.pid}-${Date.now()}`)
   const env = { ...storeEnv, GIT_INDEX_FILE: tmpIndex }
   try {
-    git(['read-tree', 'HEAD'], { cwd, env })
+    fillIndexFromHead(tmpIndex, cwd, env)
     git(['-c', 'core.safecrlf=false', 'add', '-A'], { cwd, env })
     const hidden = hiddenLocalPaths(cwd)
     // GIT_LITERAL_PATHSPECS: a file name is not a pattern (so [id].ts does not also restore i.ts)
@@ -2883,7 +2903,8 @@ const secretAdvice = (files) => {
 /**
  * New files snapshotCommit would add, without writing any object: same temporary index (HEAD), same ignore rules. Otherwise the
  * content of a blocked secret
- * file would remain as a loose object in this repository.
+ * file would remain as a loose object in this repository. The index starts empty here: nothing reads the files, so a copy of the
+ * real index (fillIndexFromHead) would only cost time.
  */
 function pendingNewFiles(from) {
   const cwd = repoRootOf(from)
